@@ -102,3 +102,7 @@ failure states and production-validation boundaries.
 ## Compliance Statement
 
 This system is a technical research and simulation project: **paper trading only, no real orders**; it is not investment advice; free market-data sources carry delays (annotated in reports). Live trading would require separate integration with a licensed broker and compliance with each market's regulations (US SEC 15c3-5, CN program-trading filing, HK SFC).
+
+## License
+
+TigerBot uses the [MIT License](LICENSE) and preserves the upstream copyright notice.

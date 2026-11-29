@@ -158,7 +158,7 @@ pnpm setup && pnpm preview:all
 
 ## 许可证
 
-Apache-2.0。
+TigerBot 采用 [MIT 许可证](LICENSE)，并保留源仓版权声明。
 
 ## 桌面 Agent 接入（Codex / Qoder / DeepSeek Harness）
 
