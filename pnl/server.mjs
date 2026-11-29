@@ -12,16 +12,22 @@ const HERE = dirname(fileURLToPath(import.meta.url));
 const MAX_BODY = 1_048_576;
 const MIME = { '.html': 'text/html; charset=utf-8', '.css': 'text/css; charset=utf-8', '.js': 'text/javascript; charset=utf-8', '.svg': 'image/svg+xml', '.png': 'image/png', '.webp': 'image/webp', '.ico': 'image/x-icon', '.woff2': 'font/woff2', '.txt': 'text/plain; charset=utf-8', '.json': 'application/json; charset=utf-8', '.pdf': 'application/pdf' };
 const TOKEN_HASH = token => createHash('sha256').update(token).digest();
+const validToken = token => typeof token === 'string' && token.length >= 32 && token.length <= 512 && !/\s/.test(token);
 function headers(response) {
   response.setHeader('X-Content-Type-Options', 'nosniff'); response.setHeader('Referrer-Policy', 'no-referrer');
   response.setHeader('X-Frame-Options', 'DENY');
   response.setHeader('Content-Security-Policy', "default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' data:; font-src 'self'; connect-src 'self'; object-src 'none'; base-uri 'none'; frame-ancestors 'none'; form-action 'none'");
 }
 function json(response, status, value) { response.writeHead(status, { 'Content-Type': 'application/json; charset=utf-8', 'Cache-Control': 'no-store' }); response.end(JSON.stringify(value)); }
-function authorize(request, token) {
+function authorize(request, fullHash, researchHash = null) {
   const auth = request.headers.authorization;
   const candidate = typeof auth === 'string' && auth.startsWith('Bearer ') ? auth.slice(7) : '';
-  if (!candidate || candidate.length > 512 || !timingSafeEqual(TOKEN_HASH(candidate), TOKEN_HASH(token))) throw new PnlError(401, 'UNAUTHORIZED', 'A valid Bearer token is required');
+  if (validToken(candidate)) {
+    const hash = TOKEN_HASH(candidate);
+    if (timingSafeEqual(hash, fullHash)) return 'full';
+    if (researchHash && timingSafeEqual(hash, researchHash)) return 'research';
+  }
+  throw new PnlError(401, 'UNAUTHORIZED', 'A valid Bearer token is required');
 }
 function parsePage(params) {
   for (const key of params.keys()) if (!['limit', 'offset'].includes(key)) throw new PnlError(400, 'INVALID_PAGINATION', 'Only limit and offset query parameters are supported');
@@ -52,8 +58,14 @@ async function readJson(request) {
     return JSON.parse(body);
   } catch { throw new PnlError(400, 'INVALID_JSON', 'Body must be valid UTF-8 JSON'); }
 }
-export async function createPnlServer({ dataDir = process.env.TIGER_PNL_DATA_DIR, token = process.env.TIGER_PNL_WRITE_TOKEN, publicDir = resolve(HERE, 'public') } = {}) {
-  if (typeof token !== 'string' || token.length < 32 || token.length > 512 || /\s/.test(token)) throw new Error('TIGER_PNL_WRITE_TOKEN must be a whitespace-free secret of 32-512 characters');
+export async function createPnlServer({ dataDir = process.env.TIGER_PNL_DATA_DIR, token = process.env.TIGER_PNL_WRITE_TOKEN,
+  researchToken = process.env.TIGER_PNL_RESEARCH_WRITE_TOKEN, publicDir = resolve(HERE, 'public') } = {}) {
+  if (!validToken(token)) throw new Error('TIGER_PNL_WRITE_TOKEN must be a whitespace-free secret of 32-512 characters');
+  if (researchToken !== undefined && (!validToken(researchToken) || researchToken === token)) {
+    throw new Error('TIGER_PNL_RESEARCH_WRITE_TOKEN must be a distinct whitespace-free secret of 32-512 characters');
+  }
+  const fullHash = TOKEN_HASH(token);
+  const researchHash = researchToken === undefined ? null : TOKEN_HASH(researchToken);
   if (!dataDir) throw new Error('TIGER_PNL_DATA_DIR is required and must be outside the source tree');
   const sourceRoot = await realpath(resolve(HERE, '..')); let dataPath = resolve(dataDir);
   if (dataPath === sourceRoot || dataPath.startsWith(`${sourceRoot}${sep}`)) throw new Error('Data directory must be outside the source tree');
@@ -90,21 +102,25 @@ export async function createPnlServer({ dataDir = process.env.TIGER_PNL_DATA_DIR
         json(response, 200, { schemaVersion: 1, total: entries.length, limit, offset, records: entries.slice(offset, offset + limit).map(publicRecord) }); return;
       }
       if (pathname === '/api/v1/records' || pathname === '/api/v1/research') {
-        authorize(request, token);
+        const research = pathname === '/api/v1/research';
+        const scope = authorize(request, fullHash, research ? researchHash : null);
         if (request.method !== 'POST') throw new PnlError(405, 'METHOD_NOT_ALLOWED', 'Method not allowed');
         const record = await readJson(request);
+        if (research && (record?.schemaVersion === 3) !== (scope === 'research')) {
+          throw new PnlError(403, 'RESEARCH_SCOPE_REQUIRED', 'This record requires a token with the matching research scope');
+        }
         if (request.headers['idempotency-key'] && request.headers['idempotency-key'] !== record?.idempotencyKey) throw new PnlError(400, 'IDEMPOTENCY_KEY_MISMATCH', 'Header and body idempotency keys must match');
-        const target = pathname === '/api/v1/research' ? researchLedger : ledger;
+        const target = research ? researchLedger : ledger;
         const accepted = await target.append(record);
         json(response, accepted.replayed ? 200 : 201, { receipt: accepted }); return;
       }
       if (pathname.startsWith('/api/v1/receipts/') || pathname.startsWith('/api/v1/research/receipts/')) {
-        authorize(request, token);
-        if (request.method !== 'GET') throw new PnlError(405, 'METHOD_NOT_ALLOWED', 'Method not allowed');
         const research = pathname.startsWith('/api/v1/research/receipts/');
+        const scope = authorize(request, fullHash, research ? researchHash : null);
+        if (request.method !== 'GET') throw new PnlError(405, 'METHOD_NOT_ALLOWED', 'Method not allowed');
         const key = pathname.slice(research ? '/api/v1/research/receipts/'.length : '/api/v1/receipts/'.length);
         if (!validKey(key)) throw new PnlError(400, 'INVALID_IDEMPOTENCY_KEY', 'Invalid receipt key');
-        const found = (research ? researchLedger : ledger).getReceipt(key);
+        const found = (research ? researchLedger : ledger).getReceipt(key, scope === 'research' ? 3 : null);
         if (!found) throw new PnlError(404, 'RECEIPT_NOT_FOUND', 'No accepted record has this key');
         json(response, 200, { receipt: found }); return;
       }

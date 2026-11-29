@@ -19,6 +19,7 @@ def main():
     runner = commands.add_parser("tick", help="Check the morning schedule and reconcile the same run")
     runner.add_argument("--follow", action="store_true", help="Keep reconciling while work is active")
     commands.add_parser("serve", help="Serve the private, read-only workbench")
+    commands.add_parser("publish", help="Publish the next verified paper report to Tiger PnL")
     args = parser.parse_args()
     os.umask(0o077)
     root = Path(os.environ.get("TIGERBOT_STATE_DIR", ".tigerbot")).absolute()
@@ -29,6 +30,11 @@ def main():
                   int(os.environ.get("TIGERBOT_PORT", "8765")),
                   os.environ.get("TIGERBOT_WEB_USER", ""), os.environ.get("TIGERBOT_WEB_PASSWORD", ""))
             return 0
+        if args.command == "publish":
+            from .site_delivery import publish_next
+            outcome = publish_next(root, os.environ.get("TIGER_PNL_RESEARCH_WRITE_TOKEN", ""))
+            print(json.dumps(outcome, ensure_ascii=False), flush=True)
+            return 2 if outcome["status"] == "blocked" else 0
         native = Native(root)
         if args.command == "doctor":
             result = native.doctor()

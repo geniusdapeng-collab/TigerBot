@@ -36,9 +36,23 @@ const near = (a, b) => Math.abs(a - b) <= Math.max(0.02, Math.abs(b) * 1e-8);
 
 export const MODEL_PROFILE = 'us-public-model-required-paper-v1';
 export const REQUIRED_MODEL_STAGES = Object.freeze(['clean.llm_semantic', 'tech.sentiment', 'tech.risk', 'sector.narrative', 'decision.debate']);
-export function validateModelEvidence(model) {
-  shape(model, ['provider', 'model', 'release', 'required', 'response_ids', 'call_count', 'required_stages', 'stage_counts', 'search_count', 'search_mode', 'all_required_completed'], 'model');
-  if (model.provider !== 'deepseek' || model.model !== 'deepseek-flash' || model.release !== 'DeepSeek-V4.1-Flash-1017' || model.required !== true || model.all_required_completed !== true || model.search_mode !== 'provider_native_search') fail('A completed required DeepSeek model assessment is required', 'MODEL_REQUIRED');
+const V3_MODEL_FIELDS = ['fetch_count', 'acquisition_contract', 'bundle_id', 'source_requests'];
+export function validateModelEvidence(model, version = 2) {
+  const fields = ['provider', 'model', 'release', 'required', 'response_ids', 'call_count', 'required_stages', 'stage_counts', 'search_count', 'search_mode', 'all_required_completed'];
+  const intelligence = version === 3;
+  shape(model, intelligence ? [...fields, ...V3_MODEL_FIELDS] : fields, 'model');
+  if (model.provider !== 'deepseek' || model.model !== 'deepseek-flash' || model.required !== true || model.all_required_completed !== true) fail('A completed required DeepSeek model assessment is required', 'MODEL_REQUIRED');
+  if (intelligence) {
+    text(model.release, 'model.release', 80, /^DeepSeek-V[0-9]+(?:\.[0-9]+)*-Flash(?:[-.][A-Za-z0-9]+)*$/);
+    if (model.search_mode !== 'intelligence_source_registry' || model.acquisition_contract !== 'tiger.intelligence-acquisition.v2') fail('The Tiger intelligence acquisition contract is required', 'MODEL_REQUIRED');
+    text(model.bundle_id, 'model.bundle_id', 39, /^bundle_[a-f0-9]{32}$/);
+    for (const key of ['search_count', 'fetch_count', 'source_requests']) {
+      if (!Number.isSafeInteger(model[key]) || model[key] < 0) fail(`model.${key} must be a nonnegative whole count`, 'MODEL_REQUIRED');
+    }
+  } else {
+    if (model.release !== 'DeepSeek-V4.1-Flash-1017' || model.search_mode !== 'provider_native_search') fail('A completed required DeepSeek model assessment is required', 'MODEL_REQUIRED');
+    number(model.search_count, 'model.search_count', 14, 14);
+  }
   list(model.required_stages, 'model.required_stages', REQUIRED_MODEL_STAGES.length);
   if (model.required_stages.length !== REQUIRED_MODEL_STAGES.length || new Set(model.required_stages).size !== REQUIRED_MODEL_STAGES.length || REQUIRED_MODEL_STAGES.some(stage => !model.required_stages.includes(stage))) fail('Every required semantic stage must be completed by the model', 'MODEL_REQUIRED');
   shape(model.stage_counts, REQUIRED_MODEL_STAGES, 'model.stage_counts');
@@ -47,8 +61,7 @@ export function validateModelEvidence(model) {
     if (!Number.isSafeInteger(model.stage_counts[stage])) fail('Model stage counts must be integers', 'MODEL_REQUIRED');
   }
   number(model.call_count, 'model.call_count', REQUIRED_MODEL_STAGES.length, 500);
-  number(model.search_count, 'model.search_count', 14, 14);
-  if (!Number.isSafeInteger(model.call_count) || !Number.isSafeInteger(model.search_count) || model.call_count !== Object.values(model.stage_counts).reduce((sum, count) => sum + count, 0)) fail('Model response counts must reconcile with completed stages', 'MODEL_REQUIRED');
+  if (!Number.isSafeInteger(model.call_count) || model.call_count !== Object.values(model.stage_counts).reduce((sum, count) => sum + count, 0)) fail('Model response counts must reconcile with completed stages', 'MODEL_REQUIRED');
   list(model.response_ids, 'model.response_ids', 500);
   if (model.response_ids.length !== model.call_count || new Set(model.response_ids).size !== model.call_count) fail('Every completed model response requires a unique provider identity', 'MODEL_REQUIRED');
   for (const id of model.response_ids) text(id, 'model.response_id', 160, /^[A-Za-z0-9][A-Za-z0-9_.:-]*$/);
@@ -70,7 +83,7 @@ function validateSources(sources) {
   }
   unique(sources, 'id', 'instruction.sources');
 }
-function validateMarketEvidence(evidence, ownSymbol, assessmentDate) {
+function validateMarketEvidence(evidence, ownSymbol, assessmentDate, dataAsOf) {
   list(evidence, 'instruction.market_evidence', 1);
   if (evidence.length !== 1) fail('Every instruction requires its own frozen stock market snapshot');
   const snapshot = evidence[0];
@@ -81,13 +94,14 @@ function validateMarketEvidence(evidence, ownSymbol, assessmentDate) {
   if (snapshot.as_of.startsWith('0000-')) fail('Market snapshot requires a valid calendar year');
   time(`${snapshot.as_of}T00:00:00Z`, 'instruction.market_evidence.as_of');
   if (snapshot.as_of > assessmentDate) fail('Market snapshot cannot be after the New York assessment date');
+  if (dataAsOf !== null && snapshot.as_of !== dataAsOf) fail('The frozen stock bar must be from the disclosed completed cash session');
   number(snapshot.close, 'instruction.market_evidence.close', Number.MIN_VALUE, Number.MAX_VALUE);
   text(snapshot.series_sha256, 'instruction.market_evidence.series_sha256', 64, /^[a-f0-9]{64}$/);
   if (/^0+$/.test(snapshot.series_sha256)) fail('Market series hash cannot be a placeholder');
   const expectedId = `md_${snapshot.symbol}_${snapshot.as_of.replaceAll('-', '')}_${snapshot.series_sha256.slice(0, 24)}`;
   if (snapshot.id !== expectedId) fail('Market evidence ID must bind its symbol, date and frozen series hash');
 }
-function validateExecutionDecisions(instructions, decisions, asOf) {
+function validateExecutionDecisions(instructions, decisions, asOf, dataAsOf) {
   list(instructions, 'executionDecisions', 500);
   if (instructions.length !== decisions.length) fail('Model instructions must match the published decision set');
   const parts = Object.fromEntries(new Intl.DateTimeFormat('en-US', { timeZone: 'America/New_York', year: 'numeric', month: '2-digit', day: '2-digit' }).formatToParts(new Date(asOf)).map(({ type, value }) => [type, value]));
@@ -101,7 +115,7 @@ function validateExecutionDecisions(instructions, decisions, asOf) {
     for (const key of ['action_summary', 'why_this', 'why_now', 'entry_condition', 'invalidation', 'risk_note']) text(item[key], `executionDecision.${key}`, 2000);
     time(item.valid_for, 'executionDecision.valid_for');
     validateSources(item.sources);
-    validateMarketEvidence(item.market_evidence, item.symbol, assessmentDate);
+    validateMarketEvidence(item.market_evidence, item.symbol, assessmentDate, dataAsOf);
     for (const key of ['entry_price', 'stop_price', 'shares', 'risk_usd', 'time_stop_days', 'reference_capital_usd']) {
       if (item[key] !== null) number(item[key], `executionDecision.${key}`, Number.MIN_VALUE);
     }
@@ -170,14 +184,18 @@ export function validateRecord(record, now = Date.now()) {
 
 export function validateResearch(record, now = Date.now()) {
   const fields = ['schemaVersion', 'idempotencyKey', 'asOf', 'runId', 'receiptHash', 'dataAsOf', 'executionMode', 'modelMode', 'status', 'universeSize', 'summary', 'decisions'];
-  shape(record, record?.schemaVersion === 2 ? [...fields, 'model', 'executionDecisions'] : fields, 'research');
-  if (![1, 2].includes(record.schemaVersion)) fail('Research schemaVersion must be 1 or 2');
+  const structured = [2, 3].includes(record?.schemaVersion);
+  shape(record, structured ? [...fields, 'model', 'executionDecisions'] : fields, 'research');
+  if (![1, 2, 3].includes(record.schemaVersion)) fail('Research schemaVersion must be 1, 2 or 3');
   if (!validKey(record.idempotencyKey)) fail('idempotencyKey must be 8-128 safe characters');
   time(record.asOf, 'asOf');
   if (Date.parse(record.asOf) > now + 5 * 60_000) fail('asOf cannot be in the future');
   text(record.runId, 'runId', 128); text(record.receiptHash, 'receiptHash', 64, /^[a-f0-9]{64}$/);
+  if (record.schemaVersion === 3 && !/^run-[a-f0-9]{32}$/.test(record.runId)) fail('runId must identify the original Tiger run');
   if (/^0+$/.test(record.receiptHash)) fail('receiptHash cannot be a placeholder');
-  if (typeof record.dataAsOf === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(record.dataAsOf)) time(`${record.dataAsOf}T00:00:00Z`, 'dataAsOf');
+  const sessionDate = typeof record.dataAsOf === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(record.dataAsOf);
+  if (sessionDate) time(`${record.dataAsOf}T00:00:00Z`, 'dataAsOf');
+  else if (record.schemaVersion === 3) fail('dataAsOf must identify the completed cash session date');
   else time(record.dataAsOf, 'dataAsOf');
   if (Date.parse(record.dataAsOf) > Date.parse(record.asOf)) fail('dataAsOf cannot be after asOf');
   if (record.executionMode !== 'paper') fail('Research must disclose the controlled paper workflow');
@@ -187,10 +205,11 @@ export function validateResearch(record, now = Date.now()) {
   if (!Number.isInteger(record.universeSize)) fail('universeSize must be an integer');
   text(record.summary, 'summary', 10000); validateDecisions(record.decisions, record.asOf);
   if (record.decisions.some(d => d.runId !== record.runId)) fail('Research decisions must refer to this verified runId');
-  if (record.schemaVersion === 2) {
+  if (structured) {
     if (record.modelMode !== 'enabled' || record.status !== 'completed') fail('Only fully completed required models can produce execution instructions', 'MODEL_REQUIRED');
-    validateModelEvidence(record.model);
-    validateExecutionDecisions(record.executionDecisions, record.decisions, record.asOf);
+    validateModelEvidence(record.model, record.schemaVersion);
+    validateExecutionDecisions(record.executionDecisions, record.decisions, record.asOf,
+      record.schemaVersion === 3 ? record.dataAsOf : null);
   }
   return record;
 }

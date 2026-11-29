@@ -99,7 +99,10 @@ export class Ledger {
     this.queue = operation.catch(() => undefined);
     return operation;
   }
-  getReceipt(key) { const entry = this.keys.get(key); return entry ? receipt(entry) : null; }
+  getReceipt(key, schemaVersion = null) {
+    const entry = this.keys.get(key);
+    return entry && (schemaVersion === null || entry.record.schemaVersion === schemaVersion) ? receipt(entry) : null;
+  }
   async close() {
     this.accepting = false;
     await this.queue; this.closed = true;
@@ -111,7 +114,7 @@ export class ResearchLedger extends Ledger {
   constructor(path) { super(path); this.validate = validateResearch; }
   append(input) {
     // Old immutable records remain readable. A historical retry cannot create a new entry.
-    if (!this.keys.has(input?.idempotencyKey) && (input?.schemaVersion !== 2 || input?.modelMode !== 'enabled')) return Promise.reject(new PnlError(422, 'MODEL_REQUIRED', 'New execution decisions require the verified DeepSeek model contract'));
+    if (!this.keys.has(input?.idempotencyKey) && (![2, 3].includes(input?.schemaVersion) || input?.modelMode !== 'enabled')) return Promise.reject(new PnlError(422, 'MODEL_REQUIRED', 'New execution decisions require the verified DeepSeek model contract'));
     return super.append(input);
   }
   checkOrder(record) {

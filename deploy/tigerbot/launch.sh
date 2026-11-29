@@ -14,8 +14,16 @@ case "${1:-}" in
         fi
         export TIGERBOT_WEB_PASSWORD
         ;;
+    publish)
+        TIGER_PNL_RESEARCH_WRITE_TOKEN=$(cat "${CREDENTIALS_DIRECTORY:?}/tiger-pnl-research-key")
+        if [ -z "$TIGER_PNL_RESEARCH_WRITE_TOKEN" ]; then
+            printf '%s\n' 'Tiger PnL research publication credential is empty.' >&2
+            exit 1
+        fi
+        export TIGER_PNL_RESEARCH_WRITE_TOKEN
+        ;;
     *)
-        printf '%s\n' 'TigerBot service expects tick or serve.' >&2
+        printf '%s\n' 'TigerBot service expects tick, serve or publish.' >&2
         exit 2
         ;;
 esac

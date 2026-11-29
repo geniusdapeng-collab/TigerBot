@@ -63,6 +63,24 @@ ssh -N -L 8765:127.0.0.1:8765 operator@YOUR_ECS_HOST
 - 原生工作流使用仓库的 90 分钟受信运行策略，并在完成后独立验真。如果数据源、模型或验真超期，以工作台的实际状态和截止事件为准。
 - 只要原生子进程仍在，systemd 就将 Worker 所在 cgroup 视为活动实例，计划触发沿用这个实例。主动停止 Worker 会向整个 cgroup 发终止信号。重启后按持久记录核对任务。 [systemd timer](https://www.freedesktop.org/software/systemd/man/255/systemd.timer.html) [systemd calendar](https://www.freedesktop.org/software/systemd/man/255/systemd.time.html) [systemd kill](https://www.freedesktop.org/software/systemd/man/255/systemd.kill.html)
 
+## 每个交易日发布到 Tiger 官网
+
+先在 [Tiger PnL](https://tigerpnl.com/) 的现有主机更新本站的 `pnl/` 发行件，按 [PnL 部署与回滚](../../pnl/deploy/README.md) 保留既有真实账户与研究链。确认新版研究入口、原有公开看板和历史回执均可用。在官网主机的私有运行环境设置独立 `TIGER_PNL_RESEARCH_WRITE_TOKEN`。通过受限加密通道把同值交给新 Bot 主机的 `/etc/tigerbot/tiger-pnl-research-key`，由 root 管理，权限为 `0600`。Bot 只需要这枚研究凭据。
+
+安装单机运行时使用的 `tigerbot-publish.service` 已包括在 `tigerbot-*.service`。另行安装并启用 `tigerbot-publish.timer`。可以先仅启用现有工作台和研究定时器，等官网上线和专用凭据注入后再启用公开发布。
+
+```sh
+sudo install -m 0644 deploy/tigerbot/tigerbot-publish.timer /etc/systemd/system/
+sudo systemd-analyze verify /etc/systemd/system/tigerbot-publish.service /etc/systemd/system/tigerbot-publish.timer
+sudo systemctl daemon-reload
+sudo systemctl enable --now tigerbot-publish.timer
+sudo systemctl list-timers --all tigerbot-tick.timer tigerbot-publish.timer
+```
+
+发布器在北京时间 07:00 至 10:58 每两分钟尝试发送一份已验真的待发晨报，并在开机后复查。它先检查原幂等回执，随后核对匿名看板。成功以看板里的同一原生运行编号和原生回执哈希为准。公开数据包含研究结论、个股观察或纸面方案及其证据。纸面资产、原材料与供应商响应编号留在原生状态目录。发布与研究分别留存状态，发布回执在 `/var/lib/tigerbot/website/<纽约交易日>.json`。
+
+停止外发时先禁用 `tigerbot-publish.timer`，再查看 `tigerbot-publish.service` 是否仍在执行。若请求结果未知，按原发布键回读后处理。保留两边原有数据和已接受的网站记录。
+
 ## 回读与维护
 
 ```sh

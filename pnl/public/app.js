@@ -10,6 +10,7 @@
   const NEW_YORK_DATE = new Intl.DateTimeFormat("en-CA", { timeZone: "America/New_York", year: "numeric", month: "2-digit", day: "2-digit" });
   const SVG_NS = "http://www.w3.org/2000/svg";
   const ACTION_NAMES = { buy: "买入指令", sell: "卖出指令", hold: "继续持有", watch: "暂不买入" };
+  const PAPER_ACTION_NAMES = { buy: "纸面买入计划", watch: "纸面观察" };
   const REQUIRED_MODEL_STAGES = ["clean.llm_semantic", "tech.sentiment", "tech.risk", "sector.narrative", "decision.debate"];
   let dashboard = null;
   let range = "all";
@@ -88,6 +89,8 @@
 
   const plainText = (value) => typeof value === "string" && value.trim().length > 0;
   const positiveInteger = (value) => Number.isSafeInteger(value) && value > 0;
+  const nonnegativeInteger = (value) => Number.isSafeInteger(value) && value >= 0;
+  const actionName = (record, action) => (record.schemaVersion === 3 ? PAPER_ACTION_NAMES : ACTION_NAMES)[action];
   function sourceUrl(value) {
     try {
       const url = new URL(value);
@@ -114,22 +117,32 @@
     const parts = Object.fromEntries(NEW_YORK_DATE.formatToParts(new Date(record.asOf)).map(({ type, value }) => [type, value]));
     const assessmentDate = `${parts.year}-${parts.month}-${parts.day}`;
     const expectedId = `md_${snapshot.symbol}_${snapshot.as_of.replaceAll("-", "")}_${snapshot.series_sha256.slice(0, 24)}`;
-    return snapshot.as_of <= assessmentDate && snapshot.id === expectedId;
+    return snapshot.as_of <= assessmentDate && snapshot.id === expectedId
+      && (record.schemaVersion !== 3 || snapshot.as_of === record.dataAsOf);
   }
 
   function modelQualified(record) {
     const model = record?.model;
-    return record?.modelMode === "enabled" && record.status === "completed"
-      && model?.provider === "deepseek" && model.model === "deepseek-flash" && model.release === "DeepSeek-V4.1-Flash-1017"
+    if (!(record?.modelMode === "enabled" && record.status === "completed"
+      && model?.provider === "deepseek" && model.model === "deepseek-flash"
       && model.required === true && model.all_required_completed === true && positiveInteger(model.call_count)
-      && Array.isArray(model.response_ids) && model.response_ids.length === model.call_count && model.response_ids.every(plainText)
-      && new Set(model.response_ids).size === model.call_count
       && Array.isArray(model.required_stages) && model.required_stages.length === REQUIRED_MODEL_STAGES.length
       && new Set(model.required_stages).size === model.required_stages.length
       && model.stage_counts && Object.keys(model.stage_counts).length === REQUIRED_MODEL_STAGES.length
       && REQUIRED_MODEL_STAGES.every((stage) => model.required_stages.includes(stage) && positiveInteger(model.stage_counts[stage]))
-      && Object.values(model.stage_counts).reduce((sum, count) => sum + count, 0) === model.call_count
-      && model.search_mode === "provider_native_search" && model.search_count === 14;
+      && Object.values(model.stage_counts).reduce((sum, count) => sum + count, 0) === model.call_count)) return false;
+    if (record.schemaVersion === 2) {
+      return model.release === "DeepSeek-V4.1-Flash-1017" && model.search_mode === "provider_native_search" && model.search_count === 14
+        && Array.isArray(model.response_ids) && model.response_ids.length === model.call_count && model.response_ids.every(plainText)
+        && new Set(model.response_ids).size === model.call_count;
+    }
+    return record.schemaVersion === 3 && calendarDate(record.dataAsOf)
+      && typeof record.receiptHash === "string" && /^[a-f0-9]{64}$/.test(record.receiptHash) && !/^0+$/.test(record.receiptHash)
+      && typeof model.release === "string" && model.release.length <= 80 && /^DeepSeek-V[0-9]+(?:\.[0-9]+)*-Flash(?:[-.][A-Za-z0-9]+)*$/.test(model.release)
+      && model.search_mode === "intelligence_source_registry" && model.acquisition_contract === "tiger.intelligence-acquisition.v2"
+      && typeof model.bundle_id === "string" && /^bundle_[a-f0-9]{32}$/.test(model.bundle_id)
+      && !Object.hasOwn(model, "response_ids") && model.response_count === model.call_count
+      && [model.search_count, model.fetch_count, model.source_requests].every(nonnegativeInteger);
   }
 
   function structuredDecisionsValid(record) {
@@ -324,16 +337,23 @@
     }
 
     const status = byId("instruction-status");
+    const intelligence = research.schemaVersion === 3;
     const allExpired = research.executionDecisions.length > 0 && research.executionDecisions.every((item) => expiredAt(item.valid_for));
-    status.textContent = allExpired ? "历史指令 · 已过有效期" : "必需模型与搜索 · 已核验";
+    status.textContent = allExpired ? "历史指令 · 已过有效期" : intelligence ? "纸面研究与来源 · 已核验" : "必需模型与搜索 · 已核验";
     status.className = `instruction-status ${allExpired ? "is-pending" : "is-verified"}`;
     const proof = byId("model-proof");
     proof.hidden = false;
     proof.replaceChildren();
     const identity = element("div", "model-identity");
     identity.append(element("span", "model-proof-label", "本轮实际模型"), element("strong", "", "DeepSeek"), element("span", "model-release", research.model.release), element("span", "model-api-name", research.model.model));
+    if (intelligence) {
+      identity.append(element("span", "model-api-name", `来源包 ${research.model.bundle_id}`),
+        element("span", "model-api-name", `原始回执 SHA-256 ${research.receiptHash}`));
+    }
     const facts = element("div", "model-proof-facts");
-    for (const [value, label] of [[research.model.call_count, "次真实模型调用"], [research.model.required_stages.length, "个必需模型阶段完成"], [research.model.search_count, "次模型原生搜索"]]) {
+    const counts = [[research.model.call_count, "次真实模型调用"], [research.model.required_stages.length, "个必需模型阶段完成"], [research.model.search_count, "次模型原生搜索"]];
+    if (intelligence) counts.push([research.model.fetch_count, "次模型原生抓取"], [research.model.source_requests, "次来源请求"]);
+    for (const [value, label] of counts) {
       const fact = element("div");
       fact.append(element("strong", "", number(value)), element("span", "", label));
       facts.append(fact);
@@ -343,7 +363,9 @@
     stamp.replaceChildren(element("span", "", `研究生成 ${dateTime(research.asOf)}`), element("span", "", `行情截至 ${dateOnly(research.dataAsOf)} · 本轮扫描 ${number(research.universeSize)} 只标的`), element("span", "research-disclosure", "研究计算：paper 环境 · 真实执行与账户独立记账"));
     const summary = byId("instruction-summary");
     summary.hidden = false;
-    summary.replaceChildren(element("p", "instruction-summary-label", allExpired ? "当时的总体指令" : "本轮总体指令"), element("p", "instruction-summary-text", research.summary));
+    const summaryLabel = intelligence ? (allExpired ? "当时的纸面研究结论" : "本轮纸面研究结论")
+      : (allExpired ? "当时的总体指令" : "本轮总体指令");
+    summary.replaceChildren(element("p", "instruction-summary-label", summaryLabel), element("p", "instruction-summary-text", research.summary));
     if (allExpired) summary.append(element("p", "instruction-summary-note", "以下指令已过其明确有效期，保留当时的判断用于复核；等待新的已核验模型指令。"));
     renderQuicklist(research);
     renderExecutionDecisions(research);
@@ -376,7 +398,11 @@
     const list = byId("decisions-list");
     if (!research.executionDecisions.length) {
       const empty = element("div", "instruction-empty");
-      empty.append(element("strong", "", "本轮没有新增单票落单指令"), element("p", "", "执行团队按上方总体指令行动。账户已有持仓与已回报成交，分别查看持仓记录和实际执行回报。"));
+      if (research.schemaVersion === 3) {
+        empty.append(element("strong", "", "本轮没有新增个股纸面计划"), element("p", "", "整体判断见本轮纸面研究结论。真实持仓与成交在账户栏目单独记录。"));
+      } else {
+        empty.append(element("strong", "", "本轮没有新增单票落单指令"), element("p", "", "执行团队按上方总体指令行动。账户已有持仓与已回报成交，分别查看持仓记录和实际执行回报。"));
+      }
       list.replaceChildren(empty);
       byId("stock-selector").hidden = true;
       byId("stock-selector").replaceChildren();
@@ -394,7 +420,7 @@
       article.dataset.panel = item.symbol;
       const header = element("div", "instruction-entry-head");
       const identity = element("div", "instruction-symbol");
-      identity.append(element("span", `action-badge action-${item.action}`, ACTION_NAMES[item.action]), element("h4", "", item.symbol));
+      identity.append(element("span", `action-badge action-${item.action}`, actionName(research, item.action)), element("h4", "", item.symbol));
       header.append(identity, element("span", "instruction-target", `目标仓位 ${percent(item.target_weight * 100)}`));
       article.append(header, element("p", "instruction-headline", item.action_summary));
       if (expired) article.append(element("p", "instruction-expired-note", "已过明确有效期 · 等待新指令"));
@@ -408,7 +434,9 @@
       const provenance = element("div", "instruction-market-evidence");
       provenance.append(element("h5", "", "行情依据"), element("p", "instruction-market-facts", `${market.symbol} · ${market.as_of} 交易日 · 收盘 ${MARKET_PRICE.format(market.close)}`));
       provenance.append(element("p", "instruction-market-note", "模型本轮引用的已冻结行情快照，非实时价格。"));
-      provenance.append(element("p", "instruction-news-note", item.sources.length ? `公司新闻引用 ${item.sources.length} 篇 · 可展开下方来源查看` : "本条未引用公司新闻"));
+      const sourceLabel = research.schemaVersion === 3 ? "公开原文" : "公司新闻";
+      const sourceNote = item.sources.length ? `${sourceLabel}引用 ${item.sources.length} 篇 · 可展开下方来源查看` : `本条未引用${sourceLabel}`;
+      provenance.append(element("p", "instruction-news-note", sourceNote));
       article.append(provenance);
 
       const metrics = element("dl", `instruction-metrics${item.action === "watch" ? " is-observation" : ""}`);
@@ -672,7 +700,7 @@
     list.replaceChildren(...research.executionDecisions.map((item) => {
       const row = element("article", "quick-row");
       const identity = element("div");
-      identity.append(element("h4", "quick-symbol", item.symbol), element("span", `action-badge action-${item.action}`, ACTION_NAMES[item.action]));
+      identity.append(element("h4", "quick-symbol", item.symbol), element("span", `action-badge action-${item.action}`, actionName(research, item.action)));
       const body = element("div", "quick-summary");
       body.append(element("p", "", item.action_summary), element("small", "", `行情 ${item.market_evidence[0].as_of} · 目标 ${percent(item.target_weight * 100)}${expiredAt(item.valid_for) ? " · 已过有效期" : " · 请核对有效范围"}`));
       const button = element("button", "", expiredAt(item.valid_for) ? "复核详情 →" : "查看详情 →");

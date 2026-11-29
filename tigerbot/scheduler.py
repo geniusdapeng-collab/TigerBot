@@ -97,7 +97,8 @@ class Native:
 
     def call(self, operation, payload, *, paper=False):
         env = os.environ.copy()
-        env.pop("TIGERBOT_WEB_PASSWORD", None)
+        for secret_name in ("TIGERBOT_WEB_PASSWORD", "TIGER_PNL_RESEARCH_WRITE_TOKEN", "TIGER_PNL_WRITE_TOKEN"):
+            env.pop(secret_name, None)
         env.update(MODEL, TIGER_AGENT_RUNTIME_POLICY_FILE=str(self.runtime_file))
         args = [os.environ.get("TIGERBOT_NODE", "node"), str(ENGINE / "scripts/tiger-agent.mjs"),
                 operation, "--python", os.environ.get("TIGERBOT_PYTHON", sys.executable),
