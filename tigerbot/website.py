@@ -1,0 +1,241 @@
+"""Publish one verified public research record to the canonical Tiger PnL site."""
+from __future__ import annotations
+
+from datetime import date, datetime, timezone
+from http.client import HTTPException, HTTPSConnection
+import os
+from pathlib import Path
+import re
+import subprocess
+
+from trading_system.agent_evidence import digest, json_bytes, read_bytes, strict_json
+
+from . import ARTIFACT_BYTES, SESSION_SCHEMA
+
+SITE = "https://tigerpnl.com"
+_HOST = "tigerpnl.com"
+_RESEARCH = "/api/v1/research"
+_DASHBOARD = "/api/public/dashboard"
+_MAX_RECORD_BYTES = 1024 * 1024
+_MAX_DASHBOARD_BYTES = 32 * 1024 * 1024
+_PROFILE = "us-public-intelligence-paper-v2"
+_SOURCE_ROOT = Path(__file__).resolve().parents[1]
+_RECEIPT_FIELDS = ("schemaVersion", "idempotencyKey", "sequence", "asOf", "acceptedAt",
+                   "hash", "previousHash", "payloadHash", "replayed")
+_RETRYABLE_HTTP = {408, 425, 429}
+
+# Reuse the site's JavaScript schema and canonical hashing. Python and JavaScript
+# serialize some numbers differently, which would break the ledger hash.
+_NODE_CHECK = """
+import { readFileSync } from 'node:fs';
+import { canonical, validateResearch } from './pnl/lib/schema.mjs';
+import { publicationReceiptMatches } from './pnl/publish.mjs';
+import { publicResearch } from './pnl/lib/projection.mjs';
+try {
+  const input = JSON.parse(readFileSync(0, 'utf8'));
+  if (process.argv[1] === 'record') {
+    if (input.schemaVersion !== 3) throw new Error();
+    validateResearch(input);
+    process.stdout.write(canonical(input));
+  } else {
+    const readback = publicationReceiptMatches(input.readback, input.record);
+    process.stdout.write(JSON.stringify({
+      readback,
+      post: publicationReceiptMatches(input.post, input.record),
+      publicRecord: readback ? publicResearch({
+        sequence: input.readback.sequence, hash: input.readback.hash, record: input.record,
+      }) : null,
+    }));
+  }
+} catch {
+  process.exitCode = 2;
+}
+"""
+
+
+class _PublicationError(ValueError):
+    def __init__(self, code, status):
+        super().__init__(code)
+        self.code = code
+        self.status = status
+
+
+def _node_check(operation, input_value):
+    try:
+        result = subprocess.run(
+            [os.environ.get("TIGERBOT_NODE", "node"), "--input-type=module", "-e",
+             _NODE_CHECK, operation],
+            input=json_bytes(input_value), stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
+            env={"PATH": os.environ.get("PATH", os.defpath)}, cwd=_SOURCE_ROOT,
+            timeout=10, check=False,
+        )
+    except (OSError, subprocess.TimeoutExpired) as exc:
+        raise _PublicationError("PUBLICATION_VALIDATOR_UNAVAILABLE", "needs_reconcile") from exc
+    if result.returncode == 2:
+        raise ValueError("Invalid PnL research contract")
+    if result.returncode:
+        raise _PublicationError("PUBLICATION_VALIDATOR_UNAVAILABLE", "needs_reconcile")
+    return result.stdout
+
+
+def _record(root, item):
+    if item["schema_version"] != SESSION_SCHEMA or item["status"] != "succeeded":
+        raise ValueError("Session is not independently verified")
+    session, run_id = item["session"], item["run_id"]
+    if date.fromisoformat(session).isoformat() != session or not re.fullmatch(r"run-[a-f0-9]{32}", run_id):
+        raise ValueError("Invalid publication identity")
+    proof = item["proof"]
+    receipt_hash = proof["receipt_sha256"]
+    if proof["ok"] is not True or not re.fullmatch(r"(?!0{64})[a-f0-9]{64}", receipt_hash):
+        raise ValueError("Missing independent receipt proof")
+    ref = item["artifacts"]["receipt.json"]
+    if (ref["sha256"] != receipt_hash or type(ref["bytes"]) is not int
+            or not 0 < ref["bytes"] <= ARTIFACT_BYTES):
+        raise ValueError("Invalid receipt artifact reference")
+    content = read_bytes(root, f"artifacts/{session}/receipt.json", limit=ref["bytes"])
+    if len(content) != ref["bytes"] or digest(content) != receipt_hash:
+        raise ValueError("Receipt artifact integrity check did not match")
+    receipt = strict_json(content)
+    if (receipt["schema"] != "tiger.receipt.v1" or receipt["run_id"] != run_id
+            or receipt["profile"] != _PROFILE or receipt["paper_account"] != "public-usd"
+            or receipt["status"] != "completed"):
+        raise ValueError("Original receipt identity differs")
+    summary = receipt["summary"]
+    if json_bytes(summary) != json_bytes(item["summary"]):
+        raise ValueError("Session summary differs from the verified receipt")
+    disclosures = summary["disclosures"]
+    if (summary["as_of"]["benchmark_last_bar"] != session
+            or disclosures["synthetic"] is not False or disclosures["execution_mode"] != "paper"
+            or disclosures["model_mode"] != "enabled" or disclosures["model_required"] is not True):
+        raise ValueError("Verified session is outside the public research contract")
+    sealed = datetime.fromisoformat(receipt["sealed_at_utc"])
+    if sealed.utcoffset() is None:
+        raise ValueError("Receipt seal time has no timezone")
+    as_of = sealed.astimezone(timezone.utc).isoformat(timespec="milliseconds").replace("+00:00", "Z")
+    instructions = summary["execution_decisions"]
+    decisions = [
+        {"id": f"{run_id}-{row['action']}-{row['symbol']}", "symbol": row["symbol"],
+         "action": row["action"], "targetWeight": row["target_weight"],
+         "thesis": row["action_summary"], "decidedAt": as_of, "runId": run_id}
+        for row in instructions
+    ]
+    return {"schemaVersion": 3, "idempotencyKey": f"tigerbot-us-public-research-{session}",
+            "asOf": as_of, "runId": run_id, "receiptHash": receipt_hash, "dataAsOf": session,
+            "executionMode": "paper", "modelMode": "enabled", "status": "completed",
+            "universeSize": disclosures["scan_stats"]["universe_size"],
+            "summary": summary["action_summary"], "decisions": decisions,
+            "model": summary["model"], "executionDecisions": instructions}
+
+
+def _request(method, path, headers, body=None):
+    # A direct HTTPSConnection validates TLS and never follows a redirect.
+    conn = HTTPSConnection(_HOST, timeout=15)
+    try:
+        conn.request(method, path, body, {"Accept": "application/json", **headers})
+        with conn.getresponse() as response:
+            content_type = response.getheader("Content-Type", "").split(";", 1)[0].strip().lower()
+            if content_type != "application/json":
+                return response.status, None
+            limit = _MAX_DASHBOARD_BYTES if path == _DASHBOARD else _MAX_RECORD_BYTES
+            raw = response.read(limit + 1)
+            if len(raw) > limit:
+                return response.status, None
+            try:
+                payload = strict_json(raw)
+            except (ValueError, RecursionError):
+                return response.status, None
+            return response.status, payload
+    finally:
+        conn.close()
+
+
+def _call(transport, method, path, headers, body=None):
+    try:
+        status, payload = transport(method, path, headers, body)
+    except (OSError, HTTPException):
+        return None, None
+    if status is not None and 300 <= status < 400:
+        raise _PublicationError("PUBLICATION_REDIRECT", "blocked")
+    return status, payload if isinstance(payload, dict) else {}
+
+
+def _is_missing(status, payload):
+    error = (payload or {}).get("error")
+    return (status == 404 and isinstance(error, dict)
+            and error.get("code") == "RECEIPT_NOT_FOUND")
+
+
+def _read_receipt(transport, path, auth):
+    status, payload = _call(transport, "GET", path, auth)
+    if _is_missing(status, payload):
+        return None
+    if status in {401, 403}:
+        raise _PublicationError("PUBLICATION_AUTHORITY_REJECTED", "blocked")
+    if status != 200 or not isinstance(payload.get("receipt"), dict):
+        raise _PublicationError("PUBLICATION_RECEIPT_UNAVAILABLE", "needs_reconcile")
+    return payload["receipt"]
+
+
+def _dashboard_matches(payload, expected):
+    research = payload.get("research")
+    if (not isinstance(expected, dict) or not isinstance(research, dict)
+            or not isinstance(research.get("history"), list)):
+        return False
+    return any(row == expected for row in [research.get("latest"), *research["history"]])
+
+
+def publish_session(root: Path, item: dict, token: str, *, transport=_request) -> dict:
+    """Reconcile by the original key, then verify authenticated and public readbacks."""
+    if not isinstance(token, str) or not re.fullmatch(r"[!-~]{32,512}", token):
+        return {"status": "blocked", "code": "PUBLICATION_AUTHORITY_REQUIRED"}
+    try:
+        record = _record(root, item)
+        content = _node_check("record", record)
+        encoded_token = json_bytes(token).strip()[1:-1]
+        if not 0 < len(content) <= _MAX_RECORD_BYTES or encoded_token in content:
+            raise ValueError("Invalid public record body")
+        # Match precisely what the JS server hashes and serializes.
+        record = strict_json(content)
+    except _PublicationError as exc:
+        return {"status": exc.status, "code": exc.code}
+    except (OSError, ValueError, TypeError, KeyError, RecursionError):
+        return {"status": "blocked", "code": "PUBLICATION_EVIDENCE_INVALID"}
+
+    key = record["idempotencyKey"]
+    private_path = f"{_RESEARCH}/receipts/{key}"
+    auth = {"Authorization": f"Bearer {token}"}
+    try:
+        posted = None
+        receipt = _read_receipt(transport, private_path, auth)
+        if receipt is None:
+            status, ack = _call(transport, "POST", _RESEARCH,
+                                {**auth, "Content-Type": "application/json", "Idempotency-Key": key},
+                                content)
+            posted = ack.get("receipt") if status in {200, 201} else None
+            # A lost POST or malformed response is never permission to mint a
+            # fresh key. A later tick will start with the same receipt read.
+            receipt = _read_receipt(transport, private_path, auth)
+            if receipt is None:
+                if status in {401, 403}:
+                    raise _PublicationError("PUBLICATION_AUTHORITY_REJECTED", "blocked")
+                if status is not None and 400 <= status < 500 and status not in _RETRYABLE_HTTP:
+                    raise _PublicationError("PUBLICATION_PAYLOAD_REJECTED", "blocked")
+                raise _PublicationError("PUBLICATION_OUTCOME_UNKNOWN", "needs_reconcile")
+        verified = strict_json(_node_check(
+            "receipts", {"readback": receipt, "post": posted, "record": record}))
+        if (verified["readback"] is not True
+                or verified["post"] is True and posted["hash"] != receipt["hash"]
+                or not re.fullmatch(r"\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{3}Z",
+                                    receipt["acceptedAt"])):
+            raise _PublicationError("PUBLICATION_RECEIPT_MISMATCH", "needs_reconcile")
+        status, public = _call(transport, "GET", _DASHBOARD, {"Cache-Control": "no-cache"})
+        if status != 200 or not _dashboard_matches(public, verified["publicRecord"]):
+            raise _PublicationError("PUBLICATION_PUBLIC_READBACK_MISSING", "needs_reconcile")
+    except _PublicationError as exc:
+        return {"status": exc.status, "code": exc.code}
+    except (ValueError, TypeError, KeyError, RecursionError):
+        return {"status": "needs_reconcile", "code": "PUBLICATION_RECEIPT_MISMATCH"}
+
+    return {"status": "published_and_verified", "run_id": record["runId"],
+            "receipt_sha256": record["receiptHash"], "record_sha256": receipt["hash"],
+            "public_url": SITE, "receipt": {key: receipt[key] for key in _RECEIPT_FIELDS}}

@@ -9,6 +9,7 @@ No npm packages or build step are required. Run with the existing Node 24 runtim
 | Variable | Meaning |
 |---|---|
 | `TIGER_PNL_WRITE_TOKEN` | Shared Bearer secret, 32–512 characters, no whitespace. Generate a random secret in the deployment's protected secret store. |
+| `TIGER_PNL_RESEARCH_WRITE_TOKEN` | Optional independent Bearer secret for TigerBot schema 3 writes and schema 3 receipt lookup, 32–512 characters and no whitespace. |
 | `TIGER_PNL_DATA_DIR` | Required absolute private directory outside the source tree; only the service OS account should have access. |
 | `PORT` | Optional port, defaults to `4348`; the bind address is always loopback. |
 
@@ -93,9 +94,11 @@ Errors use `{error:{code,message}}`. Expected codes include `UNAUTHORIZED` (401)
 
 ## Independent periodic research
 
-Daily Tiger research can update while the real account snapshot remains unchanged. Submit research to `POST /api/v1/research` with the same Bearer token, JSON content type, idempotency rules and 1 MiB limit. Its independent durable chain is stored under `DATA_DIR/research/records`; account records remain under `DATA_DIR/records`. Query authenticated research receipts at `GET /api/v1/research/receipts/:idempotencyKey`. Publish with `node pnl/publish.mjs --research /private/path/verified-research.json`; the default account command is unchanged.
+Daily Tiger research can update while the real account snapshot remains unchanged. Submit research to `POST /api/v1/research` with the credential for its schema version, JSON content type, the same idempotency rules and a 1 MiB limit. Its independent durable chain is stored under `DATA_DIR/research/records`; account records remain under `DATA_DIR/records`. Query authenticated research receipts at `GET /api/v1/research/receipts/:idempotencyKey`. The legacy publisher is `node pnl/publish.mjs --research /private/path/verified-research.json`. TigerBot schema 3 uses its [separate publisher](../deploy/tigerbot/README.md#每个交易日发布到-tiger-官网).
 
-New submissions require **schemaVersion 2**, the `us-public-model-required-paper-v1` run profile and a fully completed real DeepSeek assessment. Historical v1 records keep their original bytes, hashes and disclosed model mode, and remain readable and recoverable. Retrying the identical historical key cannot create another record. New disabled, passthrough or legacy-profile publications are rejected with `MODEL_REQUIRED`.
+Legacy model-required submissions use **schemaVersion 2**, the `us-public-model-required-paper-v1` run profile and a fully completed real DeepSeek assessment. TigerBot uses **schemaVersion 3** for the current `us-public-intelligence-paper-v2` run profile. Historical v1 and v2 records keep their original bytes, hashes and disclosed model mode. Retrying the identical historical key cannot create another record. New disabled and passthrough publications are rejected with `MODEL_REQUIRED`.
+
+Schema 3 keeps the same outer fields and decision cards. Its original verified model proof uses `intelligence_source_registry` with the native acquisition contract, bundle ID and search, fetch and request counts. Each published stock snapshot has the same market date as the benchmark. Its public model projection exposes aggregate proof counts and omits raw provider response identifiers. Enable V3 with the dedicated research credential. It grants no account writes or account receipts. The protected legacy credential still serves the existing account and legacy research routes. The same research ledger stores each version in its original validated format. [TigerBot automatic publisher](../deploy/tigerbot/README.md#每个交易日发布到-tiger-官网)
 
 | Field | Meaning |
 |---|---|

@@ -403,3 +403,96 @@ test('the static no-script fallback keeps native whitepaper reading and download
   assert.ok(links.some(link => !link.hasAttribute('download')));
   assert.ok(links.some(link => link.getAttribute('download') === 'Tiger-Trading-Whitepaper-20260730.pdf'));
 });
+
+function intelligenceResearchFixture(overrides = {}) {
+  const legacy = modelResearchFixture({
+    asOf: '2026-01-04T21:00:00Z',
+    runId: 'run-47b446f6b8b947db851c2d75b207a751',
+    idempotencyKey: 'intelligence-frontend-test-0001',
+    ...overrides,
+  });
+  return {
+    ...legacy,
+    schemaVersion: 3,
+    model: {
+      ...legacy.model,
+      release: 'DeepSeek-V4.2-Flash-0201',
+      search_mode: 'intelligence_source_registry',
+      acquisition_contract: 'tiger.intelligence-acquisition.v2',
+      bundle_id: 'bundle_6e0ec09cb8484377b82ff3a5459ba4bf',
+      source_requests: 9,
+      search_count: 0,
+      fetch_count: 3,
+    },
+  };
+}
+
+test('V3 public API and browser show verified paper registry evidence, with V2 history and independent account facts', async t => {
+  const site = await api(t, { records: 1, research: true });
+  const input = intelligenceResearchFixture({ executionDecisions: [instructionFixture({ action: 'buy' })] });
+  await site.researchLedger.append(input);
+  const data = await site.read();
+  const { latest, history } = data.research;
+  assert.equal(latest.schemaVersion, 3);
+  assert.equal(latest.model.response_count, input.model.call_count);
+  assert.equal(latest.model.search_count, 0);
+  assert.equal(latest.model.fetch_count, 3);
+  assert.equal(latest.model.source_requests, 9);
+  assert.equal(Object.hasOwn(latest.model, 'response_ids'), false);
+  assert.equal(JSON.stringify(latest).includes(input.model.response_ids[0]), false);
+  assert.deepEqual(site.researchLedger.entries.at(-1).record.model.response_ids, input.model.response_ids);
+  assert.equal(history[1].schemaVersion, 2);
+  assert.deepEqual(history[1], site.data.research.latest);
+  assert.deepEqual(data.latest, site.data.latest);
+
+  const view = await page(data, { now: '2026-01-04T22:00:00Z' });
+  assert.match(view.byId('instruction-status').textContent, /纸面研究与来源 · 已核验/);
+  assert.match(view.byId('instruction-summary').textContent, /本轮纸面研究结论/);
+  assert.match(view.byId('model-proof').textContent, /0次模型原生搜索/);
+  assert.match(view.byId('model-proof').textContent, /3次模型原生抓取/);
+  assert.match(view.byId('model-proof').textContent, /9次来源请求/);
+  assert.match(view.byId('model-proof').textContent, new RegExp(input.receiptHash));
+  assert.equal(view.document.body.textContent.includes(input.model.response_ids[0]), false);
+  assert.match(view.byId('decisions-list').textContent, /纸面买入计划.*公开原文引用/);
+  assert.equal(view.all('.instruction-entry').length, 1);
+  assert.equal(view.byId('metric-nav').textContent, '$100,000.00');
+  assert.match(view.byId('legacy-research-body').textContent, /历史模型指令/);
+});
+
+test('V3 keeps an evidence-backed wait visible with zero registry calls and rejects mismatched browser proof', async t => {
+  const site = await api(t, { records: 1 });
+  const input = intelligenceResearchFixture({ executionDecisions: [] });
+  Object.assign(input.model, { source_requests: 0, fetch_count: 0 });
+  await site.researchLedger.append(input);
+  const data = await site.read();
+  const view = await page(data, { width: 390, now: '2026-01-04T22:00:00Z' });
+  assert.match(view.byId('instruction-status').textContent, /纸面研究与来源 · 已核验/);
+  assert.match(view.byId('decisions-list').textContent, /没有新增个股纸面计划/);
+  assert.equal(view.all('.instruction-entry').length, 0);
+  assert.match(view.byId('model-proof').textContent, /0次来源请求/);
+
+  const inputWithCard = intelligenceResearchFixture({
+    asOf: '2026-01-05T21:00:00Z',
+    runId: 'run-146856864b30472090278440972869e4',
+    idempotencyKey: 'intelligence-frontend-test-0002',
+  });
+  await site.researchLedger.append(inputWithCard);
+  const cardData = await site.read();
+  const mutations = [
+    research => { research.model.response_count += 1; },
+    research => { research.model.response_ids = ['test-only-raw-id']; },
+    research => { research.model.acquisition_contract = 'wrong-contract'; },
+    research => { research.model.fetch_count = -1; },
+    research => { research.model.bundle_id = 'bundle_'; },
+    research => { research.receiptHash = '0'.repeat(64); },
+    research => { research.dataAsOf = '2026-01-01'; },
+  ];
+  for (const mutate of mutations) {
+    const invalid = structuredClone(cardData);
+    mutate(invalid.research.latest);
+    const broken = await page(invalid, { now: '2026-01-05T21:30:00Z' });
+    assert.equal(broken.all('.instruction-entry').length, 0);
+    assert.equal(broken.byId('instruction-summary').hidden, true);
+    assert.equal(broken.byId('metric-nav').textContent, '$100,000.00');
+  }
+});
