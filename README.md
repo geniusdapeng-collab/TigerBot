@@ -1,4 +1,10 @@
-# Tiger · 老虎全球资产管理
+# TigerBot · 老虎美股收盘简报
+
+TigerBot 是从 [Tiger 的 GitHub 主干快照](https://github.com/geniusdapeng-collab/workroom-tiger/tree/9ecbd862c8f5d65da103ce432c56797821f9f56c) 独立复制的晨间研究服务。它在美股收盘后的北京时间早晨运行原生纸面研究，完成独立验真后，在私有工作台提供摘要、日报和回执。
+
+[TigerBot 运行约定](docs/TIGERBOT.md) · [阿里云单机部署](deploy/tigerbot/README.md)
+
+## 原生 Tiger 项目
 
 Tiger 是一个用于多市场投研与**模拟资产管理**的系统。研究人员可从行情和公开资料筛选候选，核对观察或纸面计划的依据，并将判断与风险检查、模拟账户记录及独立回执对照。当前受控公开情报研究使用美股配置，治理界面提供审批、围栏和事件追溯。
 

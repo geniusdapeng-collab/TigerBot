@@ -32,6 +32,8 @@ env:
 
 jobs:
   heartbeat:
+    # TigerBot is an independent copy. Only the original subscribed repository may run this job.
+    if: github.repository == 'geniusdapeng-collab/workroom-tiger'
     runs-on: ubuntu-latest
     timeout-minutes: 45
     steps:

@@ -27,5 +27,6 @@ outputs/
 .qoder/settings.local.json
 .dsh/tiger-mcp.yaml
 .tiger-agent/
+.tigerbot/
 .tiger-agent-config.lock
 .tiger-agent-config-*.tmp
