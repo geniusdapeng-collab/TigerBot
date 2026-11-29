@@ -292,10 +292,24 @@ def tick(root, native, *, clock=utc_now):
         if not entered:
             return {"status": "busy"}
         sessions = checked_root(root / "sessions", create=True)
+        result = {"status": "no_due_session"}
+        current_session = current[0] if current else None
+        if current:
+            session, due, deadline = current
+            if now < due:
+                return result
+            path = safe_path(root, f"sessions/{session}.json", must_exist=False)
+            item = read_session(root, path) if path.exists() else new_session(session, due, deadline)
+            result = process(root, native, item, clock)
+            if result["status"] in ACTIVE:
+                # Proof of an older run can be expensive. Give the current
+                # admission and its entire delivery window priority.
+                follow_until = (latest_start(deadline) if not result["run_id"] and not result["submission_started"]
+                                else deadline)
+                return {**result, "follow_until": follow_until}
         # Reconcile known recent native runs after restart or a delayed receipt.
         # Old unresolved issues remain visible. They cannot start another paid job.
         cutoff = (now.astimezone(NEW_YORK).date() - timedelta(days=7)).isoformat()
-        current_session = current[0] if current else None
         for path in sorted(sessions.glob("????-??-??.json"), reverse=True):
             if path.stem < cutoff:
                 break
@@ -307,11 +321,4 @@ def tick(root, native, *, clock=utc_now):
                     continue
                 if item["status"] in ACTIVE:
                     process(root, native, item, clock)
-        if not current or now < current[1]:
-            return {"status": "no_due_session"}
-        session, due, deadline = current
-        path = safe_path(root, f"sessions/{session}.json", must_exist=False)
-        item = read_session(root, path) if path.exists() else new_session(session, due, deadline)
-        result = process(root, native, item, clock)
-        follow_until = latest_start(deadline) if not result["run_id"] and not result["submission_started"] else deadline
-        return {**result, "follow_until": follow_until}
+        return result

@@ -161,9 +161,27 @@ def test_corrupt_prior_session_does_not_block_today(tmp_path, caplog):
     sessions = tmp_path / "sessions"
     sessions.mkdir()
     (sessions / "2026-11-25.json").write_text("{}")
-    result = tick(tmp_path, NativeFixture(tmp_path), clock=at(0))
+    native = NativeFixture(tmp_path)
+    result = tick(tmp_path, native, clock=at(0))
     assert result["status"] == "running" and result["session"] == SESSION
+    native.status = "failed"
+    assert tick(tmp_path, native, clock=at(10))["status"] == "failed"
     assert "Cannot reconcile a damaged prior TigerBot session record" in caplog.text
+
+
+def test_prior_reconciliation_waits_until_current_session_is_processed(tmp_path):
+    native = NativeFixture(tmp_path)
+    prior = tick(tmp_path, native, clock=at(-2 * 24 * 60))
+    assert prior["status"] == "running" and prior["session"] == "2026-11-25"
+    native.calls.clear()
+    assert tick(tmp_path, native, clock=at(-5))["status"] == "no_due_session"
+    assert native.calls == []
+    assert tick(tmp_path, native, clock=at(0))["status"] == "running"
+    assert [operation for operation, _ in native.calls] == ["doctor", "run", "status"]
+    native.calls.clear()
+    native.status = "failed"
+    assert tick(tmp_path, native, clock=at(10))["status"] == "failed"
+    assert [operation for operation, _ in native.calls] == ["status", "status"]
 
 
 @pytest.mark.parametrize(("native_state", "bot_state"), [
