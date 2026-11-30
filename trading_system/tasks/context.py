@@ -412,8 +412,7 @@ def verify_child_seal(work_store, ref):
                 "Failed child model call requires a bound schema failure")
         observations = failure["response_observation"]["attempts"]
     with work_store._tx() as connection:
-        attempts = sorted((row for row in work_store._rows(connection, "attempts")
-                           if row["unit_id"] == value["unit_id"]), key=lambda row: row["ordinal"])
+        attempts = work_store._attempts_for_unit_rows(connection, value["unit_id"])
     if len(attempts) != len(observations) or not attempts:
         raise WorkUnitError("CHILD_SEAL_INVALID", "Child model attempt count differs")
     for attempt, observation in zip(attempts, observations):
