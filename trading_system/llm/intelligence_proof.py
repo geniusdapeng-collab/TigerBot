@@ -8,6 +8,7 @@ No provider, source adapter or model may open a network connection here.
 """
 from __future__ import annotations
 
+from collections.abc import Mapping
 from dataclasses import asdict, replace
 import ast
 from datetime import date, datetime, timedelta
@@ -158,6 +159,23 @@ def _source_parameters(spec, operation, parameters, *, research_work=False):
     return result
 
 
+class _StageInputs(Mapping):
+    """Read a stage input only when the model proof needs its checked value."""
+
+    def __init__(self, run, ends):
+        self.run, self.ends = run, ends
+
+    def __getitem__(self, stage):
+        return read_snapshot(self.run, self.ends[stage]["input_ref"],
+                             run_id=self.run.name, stage=stage, role="input")
+
+    def __iter__(self):
+        return iter(self.ends)
+
+    def __len__(self):
+        return len(self.ends)
+
+
 class _Replay:
     def __init__(self, run, admission, scene_policy_path, *, _partial=False,
                  _event_relative="events.jsonl"):
@@ -204,7 +222,10 @@ class _Replay:
         self.events = events
         self.ends = {row["stage"]: row for row in events if row["kind"] == "end"}
         self.outputs = {stage: self.snapshot(row, "output") for stage, row in self.ends.items()}
-        self.inputs = {stage: self.snapshot(row, "input") for stage, row in self.ends.items()}
+        # Both event verifiers have already checked every input snapshot. Load
+        # values on demand so repeated market frames are not retained during
+        # acquisition and semantic replay. Outputs serve repeated I/O scans.
+        self.inputs = _StageInputs(self.run, self.ends)
         for stage, output in self.outputs.items():
             for call in output["io_calls"]:
                 method = call["method"]
