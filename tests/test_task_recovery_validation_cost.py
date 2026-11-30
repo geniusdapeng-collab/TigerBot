@@ -1,7 +1,11 @@
 """A recovery pass validates a DAG in proportion to artifacts, not paths."""
 from collections import Counter
+from contextlib import contextmanager
+
+import pytest
 
 from test_task_work_units import accept, create, unit
+from trading_system.tasks import WorkUnitError
 
 
 def diamond(tmp_path):
@@ -57,3 +61,45 @@ def test_claim_uses_validated_index_without_rehashing_results(tmp_path, monkeypa
     monkeypatch.setattr(store, "_read_blob", blob)
     assert store.claim_ready("no-ready-work") is None
     assert reads == {}
+
+
+def test_proof_round_projects_original_hashes_once_and_rehashes_each_artifact(tmp_path, monkeypatch):
+    documents = ("original-a", "original-b")
+    specs = [unit(name, documents=(name,), terminal=(name,)) for name in documents]
+    store = create(tmp_path, specs, originals=[{"id": name, "sha256": "1" * 64} for name in documents])
+    refs = {name: accept(store, store.claim(name, "worker"),
+                        dispositions={name: {"state": "eligible", "reason": "verified"}}) for name in documents}
+    expected = {name: store.read_result(name) for name in documents}
+    queries = []
+    transaction = store._tx
+
+    @contextmanager
+    def traced_transaction(*args, **kwargs):
+        with transaction(*args, **kwargs) as connection:
+            connection.set_trace_callback(queries.append)
+            yield connection
+
+    monkeypatch.setattr(store, "_tx", traced_transaction)
+    with store.bound_result_reader() as read:
+        for name in documents:
+            assert read(name) == (refs[name], expected[name])
+        (store.root / refs[documents[0]]["path"]).write_bytes(b"tampered")
+        with pytest.raises(WorkUnitError, match="artifact is invalid"):
+            read(documents[0])
+    assert sum("json_each" in query for query in queries) == 1
+
+
+def test_proof_round_reads_one_coherent_plan_when_another_writer_extends_it(tmp_path):
+    store = create(tmp_path)
+    accept(store, store.claim("a", "worker"))
+    with store.bound_result_reader() as read:
+        assert read("a")[1]["value"] == {"ok": True}
+        store.extend_plan([unit("new", documents=("original",), terminal=("original",))],
+                          originals=[{"id": "original", "sha256": "2" * 64}])
+        accept(store, store.claim("new", "worker"),
+               dispositions={"original": {"state": "eligible", "reason": "verified"}})
+        with pytest.raises(WorkUnitError) as caught:
+            read("new")
+        assert caught.value.code == "UNIT_MISSING"
+    with store.bound_result_reader() as read:
+        assert read("new")[1]["document_sha256"] == {"original": "2" * 64}
