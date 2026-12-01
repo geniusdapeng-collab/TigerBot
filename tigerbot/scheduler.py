@@ -24,6 +24,7 @@ BEIJING = ZoneInfo("Asia/Shanghai")
 NEW_YORK = ZoneInfo("America/New_York")
 PROFILE = "us-public-intelligence-paper-v2"
 RUNTIME_SECONDS = 5400
+PROOF_TIMEOUT_SECONDS = 900
 RUN_ID = re.compile(r"run-[a-f0-9]{32}")
 ERROR_CODE = re.compile(r"[A-Z][A-Z0-9_]{1,70}")
 ACTIVE = {"waiting", "running", "needs_reconcile"}
@@ -104,7 +105,8 @@ class Native:
                 operation, "--python", os.environ.get("TIGERBOT_PYTHON", sys.executable),
                 "--state-root", str(self.state), "--mode", "paper" if paper else "readonly",
                 "--input-file", "-"]
-        timeout = 675 if operation == "run" else 300 if operation in {"receipt", "verify"} else 70
+        timeout = (675 if operation == "run" else
+                   PROOF_TIMEOUT_SECONDS if operation in {"receipt", "verify"} else 70)
         try:
             with subprocess.Popen(args, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
                                   stderr=subprocess.DEVNULL, cwd=ENGINE, env=env) as child:
@@ -246,12 +248,16 @@ def process(root, native, item, clock):
             if code in TRANSPORT_ERRORS | {"ADMISSION_UNKNOWN", "RUNNER_TRANSPORT"}:
                 return record(root, item, clock(), "needs_reconcile", code, "等待 Tiger 原接单回执，可按同一编号恢复。")
             return record(root, item, clock(), "failed", code, "Tiger 拒绝了本场研究。")
-    response = native.call("status", {"run_id": run_id})
+    # The detailed status path observes liveness without replaying the receipt.
+    response = native.call("status", {"run_id": run_id, "detail": "cards", "limit": 1})
     if not response["operation_ok"] or response.get("run_id") != run_id:
         return record(root, item, clock(), "needs_reconcile", native_code(response, "STATUS_UNAVAILABLE"),
                       "暂时无法核对 Tiger 原运行状态。")
     status = response["status"]
     if status == "completed":
+        # The account commitment is visible before native closeout releases the run lock.
+        if response.get("data", {}).get("active") is True:
+            return record(root, item, clock(), "running")
         return publish(root, native, item, clock)
     if status in {"running", "accepted", "cancelling"}:
         return record(root, item, clock(), "running")
