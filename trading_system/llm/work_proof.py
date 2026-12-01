@@ -201,7 +201,7 @@ class ResearchWorkProof:
         return deepcopy(proof["parsed"])
 
     @_boundary
-    def verify_join(self, stage, call, expected_spec, arguments, *, stage_input):
+    def verify_join(self, stage, call, expected_spec, arguments, *, stage_input, bound_result=None):
         replay, store = self.replay, self.store
         spec = expected_spec.to_dict()
         unit_id = spec["unit_id"]
@@ -212,7 +212,12 @@ class ResearchWorkProof:
             _fail(stage)
         unit = store.unit(unit_id)
         _same(unit["spec"], spec, stage)
-        result = store.read_result(unit_id)
+        if bound_result is None:
+            result = store.read_result(unit_id)
+        else:
+            ref, result = bound_result
+            if ref != unit["result_ref"]:
+                _fail(stage)
         saved = result["value"]
         if not isinstance(saved, dict) or set(saved) != {"child_seal_ref", "output"}:
             _fail(stage)
@@ -254,7 +259,7 @@ class ResearchWorkProof:
 
     @_boundary
     def verify_document(self, raw, extract_call_or_calls, review_call=None, *,
-                        validation_context, return_count=False):
+                        validation_context, return_count=False, read_bound_result=None):
         from .work_required import (document_arguments, document_unit_specs,
             merged_annotation_limits, plan_document_segments,
             segment_summary_arguments, summary_schema)
@@ -268,6 +273,7 @@ class ResearchWorkProof:
 
         validate_raw_documents([raw])
         store = self.store
+        read = store.read_bound_result if read_bound_result is None else read_bound_result
         calls = list(extract_call_or_calls if review_call is None
                      else [extract_call_or_calls, review_call])
         stage = "clean.llm_semantic"
@@ -284,7 +290,8 @@ class ResearchWorkProof:
 
         def consume(spec, arguments=None, stage_input=None):
             nonlocal index
-            result = store.read_result(spec.unit_id)
+            bound_result = read(spec.unit_id)
+            _, result = bound_result
             saved = result["value"]
             if type(saved) is dict and saved.get("schema") == TERMINAL_RESULT_SCHEMA:
                 validate_terminal_result(store, saved)
@@ -297,7 +304,7 @@ class ResearchWorkProof:
             call = calls[index]
             index += 1
             return self.verify_join(stage, call, spec, arguments,
-                                    stage_input=stage_input)
+                                    stage_input=stage_input, bound_result=bound_result)
 
         def expect_semantic_failure(saved, native, source, phase, segment_id):
             if type(saved) is not dict or saved.get("schema") != SEMANTIC_FAILURE_SCHEMA:
@@ -975,12 +982,14 @@ def verify_clean(replay, registry, archive, bundle, frontier, plan, snapshots, p
             "entity_registry": snapshots[0 if number == 0 else 1]["entity_registry"],
             "source_policies": registry.public_manifest()}
         if fresh:
-            for raw in fresh:
-                document, consumed = verifier.verify_document(
-                    raw, calls[index:], validation_context=context, return_count=True)
-                if document is not None:
-                    cleaned.append(document)
-                index += consumed
+            with verifier.store.bound_result_reader() as read_bound_result:
+                for raw in fresh:
+                    document, consumed = verifier.verify_document(
+                        raw, calls[index:], validation_context=context, return_count=True,
+                        read_bound_result=read_bound_result)
+                    if document is not None:
+                        cleaned.append(document)
+                    index += consumed
         else:
             verifier.verify_empty(calls[index])
             index += 1

@@ -6,7 +6,7 @@ No provider callback or semantic validator runs while a write lock is held.
 """
 from __future__ import annotations
 
-from contextlib import contextmanager
+from contextlib import ExitStack, contextmanager, nullcontext
 from pathlib import Path
 import os
 import sqlite3
@@ -840,9 +840,10 @@ class WorkStore:
         self._commit_result(lease, ref, deps)
         return ref
 
-    def _result_validation_snapshot(self, unit_id):
+    def _result_validation_snapshot(self, unit_id, *, connection=None, original_hashes=None):
         """Load only one result's dependency closure and terminal originals."""
-        with self._tx() as connection:
+        transaction = self._tx() if connection is None else nullcontext(connection)
+        with transaction as connection:
             target = self._row(connection, "units", unit_id)
             if target is None:
                 raise WorkUnitError("UNIT_MISSING", "Work-unit does not exist")
@@ -860,7 +861,9 @@ class WorkStore:
             documents = sorted({name for row in units.values()
                                 for name in row["spec"]["terminal_documents"]})
             originals = {}
-            if documents:
+            if original_hashes is not None:
+                originals = {name: original_hashes[name] for name in documents if name in original_hashes}
+            elif documents:
                 for offset in range(0, len(documents), 512):
                     batch = documents[offset:offset + 512]
                     placeholders = ",".join("?" for _ in batch)
@@ -872,8 +875,8 @@ class WorkStore:
                         batch,
                     ).fetchall()
                     originals.update({row[0]: row[1] for row in rows})
-                if set(originals) != set(documents):
-                    raise WorkUnitError("PLAN_INVALID", "Terminal originals are missing from the plan")
+            if set(originals) != set(documents):
+                raise WorkUnitError("PLAN_INVALID", "Terminal originals are missing from the plan")
         return {"units": units, "originals": originals, "memo": {}, "visiting": set()}
 
     def _commit_result(self, lease, ref, dependency_results):
@@ -943,8 +946,39 @@ class WorkStore:
         return value
 
     def read_result(self, unit_id):
+        return self.read_bound_result(unit_id)[1]
+
+    def read_bound_result(self, unit_id):
         identifier(unit_id, "unit")
-        return self._read_result_from(unit_id, self._result_validation_snapshot(unit_id))
+        snapshot = self._result_validation_snapshot(unit_id)
+        result = self._read_result_from(unit_id, snapshot)
+        return snapshot["units"][unit_id]["result_ref"], result
+
+    @contextmanager
+    def bound_result_reader(self):
+        """Verify results against one SQLite snapshot during a completed proof round."""
+        with ExitStack() as stack:
+            connection = stack.enter_context(self._tx())
+            original_hashes = dict(connection.execute(
+                "SELECT json_extract(item.value,'$.id'),json_extract(item.value,'$.sha256') "
+                "FROM meta,json_each(meta.value,'$.originals') AS item WHERE meta.key='plan'"
+            ))
+
+            def read(unit_id):
+                identifier(unit_id, "unit")
+                try:
+                    snapshot = self._result_validation_snapshot(
+                        unit_id, connection=connection, original_hashes=original_hashes)
+                except sqlite3.Error as exc:
+                    raise self._error(exc) from None
+                result = self._read_result_from(unit_id, snapshot)
+                return snapshot["units"][unit_id]["result_ref"], result
+
+            try:
+                yield read
+            finally:
+                # End this read-only transaction without converting errors from the proof.
+                stack.close()
 
     def fail(self, lease, error_code, *, retryable=False):
         identifier(error_code, "error code")
