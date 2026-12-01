@@ -15,6 +15,9 @@ export const LIMITS = Object.freeze({ inputBytes: 65536, outputBytes: 1024 * 102
 const RUN_ID = /^run-[0-9a-f]{32}$/u;
 const TERMINAL_OK = new Set(["completed", "completed_degraded"]);
 const ADMISSION_OPERATIONS = new Set(["run", "resume", "supplement"]);
+const TIGERBOT_NATIVE_PREPARATION_ENV = "TIGERBOT_NATIVE_PREPARATION_SECONDS";
+const TIGERBOT_NATIVE_PREPARATION_SECONDS = 1200;
+const TIGERBOT_RUN_OBSERVATION_MS = (TIGERBOT_NATIVE_PREPARATION_SECONDS + 60) * 1000;
 const ENV_NAMES = ["PATH", "HOME", "LANG", "LC_ALL", "LC_CTYPE", "TZ", "TMPDIR", "TMP", "TEMP",
   "SSL_CERT_FILE", "SSL_CERT_DIR", "REQUESTS_CA_BUNDLE", "CURL_CA_BUNDLE",
   "HTTP_PROXY", "HTTPS_PROXY", "ALL_PROXY", "NO_PROXY", "http_proxy", "https_proxy", "all_proxy", "no_proxy"];
@@ -370,7 +373,7 @@ function requestBudgetMs(operation) {
 
 /** No env/argv/root override comes from a business request. Accepted detached workers are owned by Python. */
 export async function invokeWorkflow(operation, input, options = {}, {
-  signal, timeoutMs = requestBudgetMs(operation),
+  signal, timeoutMs,
 } = {}) {
   let config;
   try {
@@ -379,6 +382,15 @@ export async function invokeWorkflow(operation, input, options = {}, {
     if (["run", "resume", "supplement", "cancel"].includes(operation) && config.mode !== "paper") throw new WorkflowError("READ_ONLY", "Paper mutations are unavailable in readonly deployment.");
     if (signal?.aborted) throw new WorkflowError("CANCELLED", "Request observation was cancelled.", { runId: input.run_id });
   } catch (error) { return failureEnvelope(operation, error, input?.run_id); }
+  const tigerbotPreparation = String(TIGERBOT_NATIVE_PREPARATION_SECONDS);
+  const tigerbotRun = operation === "run" && config.mode === "paper" && input.profile === INTELLIGENCE_PROFILE
+    && process.env[TIGERBOT_NATIVE_PREPARATION_ENV] === tigerbotPreparation;
+  const requestTimeoutMs = timeoutMs === undefined
+    ? (tigerbotRun ? TIGERBOT_RUN_OBSERVATION_MS : requestBudgetMs(operation))
+    : timeoutMs;
+  const env = runtimeEnvironment(process.env,
+    operation === "resume" || operation === "supplement" || operation === "run" && [REQUIRED_PROFILE, INTELLIGENCE_PROFILE].includes(input.profile));
+  if (tigerbotRun) env[TIGERBOT_NATIVE_PREPARATION_ENV] = tigerbotPreparation;
   const args = ["-B", "-m", "trading_system.agent_runner", "--mode", config.mode, "--state-root", config.stateRoot, operation];
   try {
     const output = await new Promise((resolveResult, rejectResult) => {
@@ -415,9 +427,7 @@ export async function invokeWorkflow(operation, input, options = {}, {
         }, LIMITS.cleanupMs);
       }
       function onAbort() { stop(new WorkflowError("CANCELLED", "Request observation was cancelled.", { runId: input.run_id })); }
-      try { child = spawn(config.python, args, { cwd: ENGINE_ROOT, env: runtimeEnvironment(process.env,
-        operation === "resume" || operation === "supplement" || operation === "run" && [REQUIRED_PROFILE, INTELLIGENCE_PROFILE].includes(input.profile)
-      ), detached: true, stdio: ["pipe", "pipe", "pipe"] }); }
+      try { child = spawn(config.python, args, { cwd: ENGINE_ROOT, env, detached: true, stdio: ["pipe", "pipe", "pipe"] }); }
       catch (cause) { finish(new WorkflowError("RUNNER_FAILED", "Unable to start the configured Python executable.", { runId: input.run_id, cause })); return; }
       child.on("error", (cause) => finish(new WorkflowError("RUNNER_FAILED", "Unable to start the configured Python executable.", { runId: input.run_id, cause })));
       child.stdout.on("data", (chunk) => {
@@ -438,7 +448,7 @@ export async function invokeWorkflow(operation, input, options = {}, {
         kill("SIGKILL");
         finish(failure, { bytes: Buffer.concat(chunks), code, signal: exitSignal });
       });
-      requestTimer = setTimeout(() => stop(new WorkflowError("TIMEOUT", "The request exceeded its observation deadline.", { runId: input.run_id })), timeoutMs);
+      requestTimer = setTimeout(() => stop(new WorkflowError("TIMEOUT", "The request exceeded its observation deadline.", { runId: input.run_id })), requestTimeoutMs);
       signal?.addEventListener("abort", onAbort, { once: true });
       child.stdin.end(JSON.stringify(input) + "\n");
       if (signal?.aborted) onAbort();

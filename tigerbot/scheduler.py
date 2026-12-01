@@ -12,6 +12,7 @@ import subprocess
 import sys
 from zoneinfo import ZoneInfo
 
+from trading_system.admission_guards import TIGERBOT_NATIVE_PREPARATION_ENV, TIGERBOT_NATIVE_PREPARATION_SECONDS
 from trading_system.agent_evidence import (
     EvidenceInvalid, atomic_bytes, atomic_json, checked_root, json_bytes, read_json, safe_path, strict_json, verify_ref,
 )
@@ -101,11 +102,16 @@ class Native:
         for secret_name in ("TIGERBOT_WEB_PASSWORD", "TIGER_PNL_RESEARCH_WRITE_TOKEN", "TIGER_PNL_WRITE_TOKEN"):
             env.pop(secret_name, None)
         env.update(MODEL, TIGER_AGENT_RUNTIME_POLICY_FILE=str(self.runtime_file))
+        env.pop(TIGERBOT_NATIVE_PREPARATION_ENV, None)
+        tigerbot_run = operation == "run" and paper and payload.get("profile") == PROFILE
+        if tigerbot_run:
+            env[TIGERBOT_NATIVE_PREPARATION_ENV] = str(TIGERBOT_NATIVE_PREPARATION_SECONDS)
         args = [os.environ.get("TIGERBOT_NODE", "node"), str(ENGINE / "scripts/tiger-agent.mjs"),
                 operation, "--python", os.environ.get("TIGERBOT_PYTHON", sys.executable),
                 "--state-root", str(self.state), "--mode", "paper" if paper else "readonly",
                 "--input-file", "-"]
-        timeout = (675 if operation == "run" else
+        timeout = (TIGERBOT_NATIVE_PREPARATION_SECONDS + 75 if tigerbot_run else
+                   675 if operation == "run" else
                    PROOF_TIMEOUT_SECONDS if operation in {"receipt", "verify"} else 70)
         try:
             with subprocess.Popen(args, stdin=subprocess.PIPE, stdout=subprocess.PIPE,

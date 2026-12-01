@@ -24,11 +24,20 @@ import time
 from trading_system.agent_evidence import EvidenceInvalid, json_bytes, strict_json
 
 PREPARATION_SECONDS = 600.0
+TIGERBOT_NATIVE_PREPARATION_ENV = "TIGERBOT_NATIVE_PREPARATION_SECONDS"
+TIGERBOT_NATIVE_PREPARATION_SECONDS = 1200
 REQUEST_INPUT_SECONDS = 45.0
 SUBMISSION_LOCK_SECONDS = 45.0
 BOOTSTRAP_SECONDS = 45.0
 PROCESS_CLEANUP_SECONDS = 3.0
 MAX_RESPONSE_BYTES = 65536
+
+
+def tigerbot_parent_preparation_enabled(profile: str) -> bool:
+    if os.environ.get(TIGERBOT_NATIVE_PREPARATION_ENV) != str(TIGERBOT_NATIVE_PREPARATION_SECONDS):
+        return False
+    from trading_system.redline.execution import INTELLIGENCE_PROFILE
+    return profile == INTELLIGENCE_PROFILE
 
 
 class PreparationExpired(BaseException):
@@ -80,6 +89,16 @@ class PreparationDeadline:
         signal.setitimer(signal.ITIMER_REAL, max(0.000001, self.deadline - time.monotonic()))
         return self
 
+    def extend_for_tigerbot_parent(self):
+        """Give a fresh scheduled run time to verify its committed parent."""
+        if not self.active or time.monotonic() >= self.deadline:
+            raise PreparationExpired(self.stage)
+        limits = [self.started + TIGERBOT_NATIVE_PREPARATION_SECONDS]
+        limits.extend(deadline for deadline in (self.requested_deadline, self.previous_deadline)
+                      if deadline is not None)
+        self.deadline = min(limits)
+        signal.setitimer(signal.ITIMER_REAL, max(0.000001, self.deadline - time.monotonic()))
+
     def __exit__(self, *_exc):
         if not self.active:
             return False
@@ -117,7 +136,11 @@ def thread_submission(state: Path, request: dict, source: Path, *, seconds=PREPA
         # This wrapper exists only on the private preparation-process pipe.
         # The public API still accepts only its fixed four business fields.
         payload = {"request": request, "entry_clock": entry_clock} if entry_clock is not None else request
-        output, _diagnostics = process.communicate(json_bytes(payload), timeout=seconds + PROCESS_CLEANUP_SECONDS)
+        observation_seconds = (TIGERBOT_NATIVE_PREPARATION_SECONDS
+                               if seconds == PREPARATION_SECONDS and tigerbot_parent_preparation_enabled(request["profile"])
+                               else seconds)
+        output, _diagnostics = process.communicate(
+            json_bytes(payload), timeout=observation_seconds + PROCESS_CLEANUP_SECONDS)
         if len(output) > MAX_RESPONSE_BYTES:
             raise EvidenceInvalid("RESULT_INVALID", "Preparation response exceeded its contract")
         result = strict_json(output)

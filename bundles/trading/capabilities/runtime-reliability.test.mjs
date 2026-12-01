@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { LIMITS, invokeWorkflow, waitForReceipt } from "./workflow-client.mjs";
+import { INTELLIGENCE_PROFILE, LIMITS, invokeWorkflow, waitForReceipt } from "./workflow-client.mjs";
 import { REQUEST, RUN_ID, result, runnerFixture } from "../../../scripts/tiger-agent-test-support.mjs";
 
 test("large-run receipt proof has a bounded 90-minute request budget", () => {
@@ -50,6 +50,32 @@ test("admission operations use a longer request timer without changing status", 
     assert.equal(value.operation_ok, true, operation);
   }
   assert.deepEqual(delays, [660000, 660000, 660000, LIMITS.requestMs]);
+});
+
+test("only a trusted TigerBot paper v2 run forwards the bounded preparation policy", async (t) => {
+  const fixture = await runnerFixture(t);
+  const key = "TIGERBOT_NATIVE_PREPARATION_SECONDS";
+  const before = process.env[key];
+  t.after(() => { if (before === undefined) delete process.env[key]; else process.env[key] = before; });
+  const delays = [];
+  const schedule = globalThis.setTimeout;
+  t.mock.method(globalThis, "setTimeout", (callback, delay, ...args) => {
+    delays.push(delay);
+    return schedule(callback, delay, ...args);
+  });
+  const v2 = { ...REQUEST, profile: INTELLIGENCE_PROFILE };
+  process.env[key] = "1200";
+  assert.equal((await invokeWorkflow("run", v2, fixture.options)).operation_ok, true);
+  assert.equal((await invokeWorkflow("run", REQUEST, fixture.options)).operation_ok, true);
+  assert.equal((await invokeWorkflow("run", v2, { ...fixture.options, mode: "readonly" })).error.code, "READ_ONLY");
+  assert.equal((await invokeWorkflow("run", { ...v2, [key]: "1200" }, fixture.options)).error.code, "INVALID_REQUEST");
+  assert.equal((await invokeWorkflow("resume", { run_id: RUN_ID }, fixture.options)).operation_ok, true);
+  assert.equal((await invokeWorkflow("status", { run_id: RUN_ID }, fixture.options)).operation_ok, true);
+  process.env[key] = "1201";
+  assert.equal((await invokeWorkflow("run", v2, fixture.options)).operation_ok, true);
+  assert.deepEqual(delays, [1260000, 660000, 660000, LIMITS.requestMs, 660000]);
+  assert.deepEqual((await fixture.calls()).map(({ envNames }) => envNames.includes(key)),
+    [true, false, false, false, false]);
 });
 
 test("run wait retries a transient status timeout without resubmitting", async () => {

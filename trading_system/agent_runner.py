@@ -7,6 +7,7 @@ receipt can return business results.
 from __future__ import annotations
 
 import argparse
+from collections.abc import Callable
 from contextlib import contextmanager
 from datetime import datetime, timezone
 import importlib.metadata
@@ -35,7 +36,8 @@ from .agent_runtime import (
     source_observation_contract, source_inventory, source_research_work_policy,
 )
 from .admission_guards import (PREPARATION_SECONDS, REQUEST_INPUT_SECONDS, SUBMISSION_LOCK_SECONDS,
-                               PreparationDeadline, PreparationExpired, thread_submission)
+                               PreparationDeadline, PreparationExpired, thread_submission,
+                               tigerbot_parent_preparation_enabled)
 
 OPERATIONS = frozenset({"doctor", "describe", "run", "resume", "supplement", "cancel", "status", "receipt", "verify"})
 MAX_INPUT_BYTES = 65536
@@ -299,8 +301,11 @@ def submit(state: Path, request: dict, *, source: Path = SOURCE_ROOT,
         if threading.current_thread() is not threading.main_thread():
             return thread_submission(state, request, source, seconds=_preparation_seconds, entry_clock=clock)
         with PreparationDeadline(_preparation_seconds) as guard:
+            extend_parent_preparation = (guard.extend_for_tigerbot_parent
+                                         if _preparation_seconds == PREPARATION_SECONDS
+                                         and tigerbot_parent_preparation_enabled(request["profile"]) else None)
             return _submit(state, request, source=source, preparation_deadline=guard.deadline,
-                           entry_clock=clock)
+                           entry_clock=clock, extend_parent_preparation=extend_parent_preparation)
     except (EvidenceInvalid, PreparationExpired) as exc:
         return failure("run", exc.code, str(exc), stage=exc.stage)
 
@@ -308,7 +313,8 @@ def submit(state: Path, request: dict, *, source: Path = SOURCE_ROOT,
 def _submit(state: Path, request: dict, *, source: Path,
             preparation_deadline: float, entry_clock: dict,
             operation: str = "run", mapping_request: dict | None = None,
-            research_scope: dict | None = None) -> dict:
+            research_scope: dict | None = None,
+            extend_parent_preparation: Callable[[], None] | None = None) -> dict:
     mapping_request = request if mapping_request is None else mapping_request
     run_id = None
     created = False
@@ -366,6 +372,8 @@ def _submit(state: Path, request: dict, *, source: Path,
             })
             parent = pointer_read(state)
         # The account and run locks still exclude competing writes while proof runs.
+        if parent is not None and extend_parent_preparation is not None:
+            extend_parent_preparation()
         frozen_source = freeze_source(run, source)
         if runtime_input is not None:
             atomic_json(run, "runtime-input.json", runtime_input, exclusive=True)

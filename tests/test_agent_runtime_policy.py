@@ -21,6 +21,7 @@ from agent_workflow_fixtures import REQUEST, fixture_source, wait_terminal
 from trading_system import agent_runner as runner
 from trading_system import agent_runtime as runtime
 from trading_system import agent_supervisor as supervisor
+from trading_system.admission_guards import TIGERBOT_NATIVE_PREPARATION_ENV, TIGERBOT_NATIVE_PREPARATION_SECONDS
 from trading_system.agent_evidence import (
     EvidenceInvalid, atomic_json, checked_root, digest, json_bytes, read_bytes, read_json,
 )
@@ -31,7 +32,8 @@ V2_REQUEST = REQUEST | {"profile": PROFILE}
 
 @pytest.fixture(autouse=True)
 def isolated_startup(monkeypatch):
-    for key in (runtime.RUNTIME_POLICY_ENV, "TIGER_INTEL_REGISTRY_FILE", "TIGER_INTEL_ARCHIVE_ROOT", "LLM_API_KEY"):
+    for key in (runtime.RUNTIME_POLICY_ENV, TIGERBOT_NATIVE_PREPARATION_ENV,
+                "TIGER_INTEL_REGISTRY_FILE", "TIGER_INTEL_ARCHIVE_ROOT", "LLM_API_KEY"):
         monkeypatch.delenv(key, raising=False)
 
 
@@ -283,6 +285,29 @@ def test_expired_original_entry_clock_cannot_restart_budget_after_preparation(tm
     run = state / "runs" / failed["run_id"]
     assert not (run / "admission.json").exists() and not (run / "processes.json").exists()
     assert runtime.pointer_read(state) is None
+
+
+def test_extended_tigerbot_parent_preparation_keeps_original_business_deadline(tmp_path, monkeypatch):
+    configured(tmp_path, monkeypatch)
+    monkeypatch.setenv(TIGERBOT_NATIVE_PREPARATION_ENV, str(TIGERBOT_NATIVE_PREPARATION_SECONDS))
+    parent = {"run_id": "run-" + "1" * 32}
+    monkeypatch.setattr(runner, "pointer_read", lambda _: parent)
+    staged = []
+
+    def stage_parent(_state, _run, pointer):
+        remaining, interval = signal.getitimer(signal.ITIMER_REAL)
+        assert 600 < remaining <= TIGERBOT_NATIVE_PREPARATION_SECONDS and interval == 0
+        staged.append(pointer)
+
+    monkeypatch.setattr(runner, "stage_account", stage_parent)
+    entry = runtime.frozen_clock(datetime.now(timezone.utc) - timedelta(seconds=5401))
+    state = tmp_path / "state"
+    failed = runner.execute("run", V2_REQUEST, mode="paper", state=state, _entry_clock=entry)
+    assert staged == [parent]
+    assert failed["error"]["code"] == "TIMEOUT" and failed["error"]["stage"] == "admission.prepare"
+    run = state / "runs" / failed["run_id"]
+    assert not (run / "admission.json").exists() and not (run / "processes.json").exists()
+    assert read_json(run, "policy.json")["business_deadline_seconds"] == 5400
 
 
 def test_thread_preparation_preserves_parent_entry_clock_exactly(tmp_path):
