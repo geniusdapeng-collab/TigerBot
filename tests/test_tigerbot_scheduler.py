@@ -9,6 +9,7 @@ from unittest.mock import MagicMock
 
 import pytest
 
+from trading_system.admission_guards import TIGERBOT_NATIVE_PREPARATION_ENV
 from tigerbot.scheduler import (
     BEIJING, PROFILE, Native, morning, read_session, tick, tick_lock,
 )
@@ -220,10 +221,16 @@ def test_native_noncompletion_never_gets_artifact(tmp_path, native_state, bot_st
     assert row["artifacts"] == {} and row["run_id"] == RUN
 
 
-@pytest.mark.parametrize(("operation", "seconds"), [
-    ("receipt", 900), ("verify", 900), ("run", 675), ("status", 70),
+@pytest.mark.parametrize(("operation", "profile", "paper", "seconds", "preparation"), [
+    ("receipt", None, False, 900, None),
+    ("verify", None, False, 900, None),
+    ("run", PROFILE, True, 1275, "1200"),
+    ("run", PROFILE, False, 675, None),
+    ("run", "us-public-paper-v1", True, 675, None),
+    ("status", None, False, 70, None),
 ])
-def test_native_calls_keep_operation_specific_timeout(tmp_path, monkeypatch, operation, seconds):
+def test_native_calls_keep_operation_specific_timeout(
+        tmp_path, monkeypatch, operation, profile, paper, seconds, preparation):
     spawn = MagicMock()
     child = spawn.return_value.__enter__.return_value
     child.returncode = 0
@@ -232,11 +239,13 @@ def test_native_calls_keep_operation_specific_timeout(tmp_path, monkeypatch, ope
         "operation_ok": True, "status": "accepted",
     }).encode(), None)
     monkeypatch.setattr(subprocess, "Popen", spawn)
-    payload = {} if operation == "run" else {"run_id": RUN}
+    payload = {"profile": profile} if operation == "run" else {"run_id": RUN}
+    monkeypatch.setenv(TIGERBOT_NATIVE_PREPARATION_ENV, "1200")
 
-    assert Native(tmp_path).call(operation, payload, paper=operation == "run")["operation_ok"] is True
+    assert Native(tmp_path).call(operation, payload, paper=paper)["operation_ok"] is True
     child.communicate.assert_called_once()
     assert child.communicate.call_args.kwargs == {"timeout": seconds}
+    assert spawn.call_args.kwargs["env"].get(TIGERBOT_NATIVE_PREPARATION_ENV) == preparation
 
 
 def test_cli_doctor_uses_actual_tiger_without_a_key(tmp_path, monkeypatch):

@@ -11,10 +11,13 @@ from types import SimpleNamespace
 import pytest
 
 from agent_workflow_fixtures import REQUEST, fixture_source, wait_terminal
+from trading_system import admission_guards
 from trading_system import agent_runner as runner
 from trading_system import agent_supervisor as supervisor
-from trading_system.admission_guards import PreparationDeadline
-from trading_system.agent_evidence import EvidenceInvalid, checked_root, read_json
+from trading_system.admission_guards import (
+    PreparationDeadline, TIGERBOT_NATIVE_PREPARATION_ENV,
+)
+from trading_system.agent_evidence import EvidenceInvalid, checked_root, json_bytes, read_json
 from trading_system.agent_runtime import pointer_read
 
 
@@ -100,6 +103,69 @@ def test_slow_account_copy_is_inside_preparation_deadline(tmp_path, monkeypatch)
     replay = runner.submit(tmp_path / "state", REQUEST, source=source)
     assert replay["run_id"] == result["run_id"] and replay["status"] == "failed"
     assert replay["error"]["code"] == "TIMEOUT" and reached == ["account"]
+
+
+@pytest.mark.parametrize(("profile", "marker", "has_parent", "expected"), [
+    (runner.INTELLIGENCE_PROFILE, "1200", True, 1200),
+    (runner.INTELLIGENCE_PROFILE, "1200", False, 600),
+    (runner.INTELLIGENCE_PROFILE, "1201", True, 600),
+    (runner.PROFILE, "1200", True, 600),
+])
+def test_trusted_tigerbot_preparation_only_expands_a_fresh_v2_parent_run(
+        tmp_path, monkeypatch, profile, marker, has_parent, expected):
+    monkeypatch.setenv(TIGERBOT_NATIVE_PREPARATION_ENV, marker)
+    observed = []
+    monkeypatch.setattr(runner, "pointer_read", lambda _: {"run_id": "run-" + "1" * 32} if has_parent else None)
+
+    def stop_before_work(*_):
+        remaining, interval = signal.getitimer(signal.ITIMER_REAL)
+        assert expected - 60 < remaining <= expected and interval == 0
+        observed.append("prepare")
+        raise EvidenceInvalid("EVIDENCE_MISSING", "Fixture stops before staging")
+
+    def replay(state, run_id, *, operation):
+        remaining, interval = signal.getitimer(signal.ITIMER_REAL)
+        assert 540 < remaining <= 600 and interval == 0
+        observed.append("replay")
+        return runner.envelope(operation, run_id=run_id)
+
+    monkeypatch.setattr(runner, "freeze_source", stop_before_work)
+    monkeypatch.setattr(runner, "_replay", replay)
+    state = tmp_path / "state"
+    request = REQUEST | {"profile": profile}
+    first = runner.execute("run", request, mode="paper", state=state)
+    repeated = runner.execute("run", request, mode="paper", state=state)
+    assert first["error"]["code"] == "EVIDENCE_MISSING" and first["run_id"] == repeated["run_id"]
+    assert observed == ["prepare", "replay"]
+
+
+@pytest.mark.parametrize(("profile", "marker", "expected"), [
+    (runner.INTELLIGENCE_PROFILE, "1200", 1203),
+    (runner.INTELLIGENCE_PROFILE, "1201", 603),
+    (runner.PROFILE, "1200", 603),
+])
+def test_thread_preparation_observes_the_eligible_native_deadline(tmp_path, monkeypatch, profile, marker, expected):
+    monkeypatch.setenv(TIGERBOT_NATIVE_PREPARATION_ENV, marker)
+
+    def communicate(_payload, *, timeout):
+        assert timeout == expected
+        return json_bytes(runner.envelope("run")), b""
+
+    child = SimpleNamespace(returncode=0, communicate=communicate, stdin=None, stdout=None, stderr=None)
+    monkeypatch.setattr(admission_guards.subprocess, "Popen", lambda *_args, **_kwargs: child)
+    with ThreadPoolExecutor(max_workers=1) as pool:
+        result = pool.submit(runner.submit, tmp_path / "state", REQUEST | {"profile": profile}).result(timeout=2)
+    assert result["operation_ok"]
+
+
+def test_tigerbot_preparation_extension_preserves_earlier_outer_deadline():
+    with PreparationDeadline(30) as outer:
+        with PreparationDeadline(600) as inner:
+            inner.extend_for_tigerbot_parent()
+            remaining, _ = signal.getitimer(signal.ITIMER_REAL)
+            assert 25 < remaining <= 30
+        assert 25 < signal.getitimer(signal.ITIMER_REAL)[0] <= 30
+    assert not outer.active
 
 
 def test_submission_lock_wait_uses_same_bounded_preparation_window(tmp_path):

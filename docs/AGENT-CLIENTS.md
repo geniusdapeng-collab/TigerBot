@@ -126,6 +126,8 @@ node scripts/tiger-agent.mjs verify --python /absolute/path/to/python \
 
 CLI 和 MCP 的 `receipt`、`verify` 单次只读验真上限为 5400 秒。`run`、`resume`、`supplement` 的接单请求上限为 660 秒，覆盖 Python 最多 600 秒的准备过程和退出收尾。Python 读取并解析标准输入保留独立的 45 秒上限。状态等其他请求仍以 60 秒为上限。已有账户需在复用其状态前验真上次提交的完整证据。新任务的准备时间计入原业务时限，超时后按原请求和幂等键恢复身份。
 
+TigerBot 的定时 Worker 为受信的纸面 v2 接单设置固定准备预算。新运行使用已有账户时，完整核验上次提交的准备上限为 1200 秒，Node 接单观察上限为 1260 秒，TigerBot Worker 等待子进程的上限为 1275 秒。同键回读和首次建账保留 600 秒准备上限。该预算不能由请求 JSON 设置，且会计入 TigerBot 原始 5400 秒业务时限。
+
 需要持续等待时，`run`、`resume`、`supplement` 可加 `--wait`，可选 `--wait-timeout-seconds 1..14400`。默认观察窗口为 14400 秒，Python 业务时限默认独立为 2400 秒。等待只查询已有的 `run_id`，单次回执验真同时受剩余观察窗口与 5400 秒上限约束。
 
 仅对 `us-public-intelligence-paper-v2`，可信启动环境可设置 `TIGER_AGENT_RUNTIME_POLICY_FILE`，
