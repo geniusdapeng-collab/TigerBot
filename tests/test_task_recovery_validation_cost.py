@@ -6,6 +6,7 @@ import pytest
 
 from test_task_work_units import accept, create, unit
 from trading_system.tasks import WorkUnitError
+from trading_system.tasks import store as store_module
 
 
 def diamond(tmp_path):
@@ -103,3 +104,42 @@ def test_proof_round_reads_one_coherent_plan_when_another_writer_extends_it(tmp_
         assert caught.value.code == "UNIT_MISSING"
     with store.bound_result_reader() as read:
         assert read("new")[1]["document_sha256"] == {"original": "2" * 64}
+
+
+def test_complete_proof_hashes_each_event_before_reading_the_next(tmp_path, monkeypatch):
+    store = diamond(tmp_path)
+    transaction = store._tx
+    digest = store_module.digest
+    hashes = set()
+
+    def observed_digest(value):
+        checksum = digest(value)
+        hashes.add(checksum)
+        return checksum
+
+    class ObservedConnection:
+        def __init__(self, connection):
+            self.connection = connection
+
+        def execute(self, statement, *args):
+            rows = self.connection.execute(statement, *args)
+            if statement.startswith("SELECT sequence,payload,event_sha256 FROM events"):
+                return self.checked_rows(rows)
+            return rows
+
+        @staticmethod
+        def checked_rows(rows):
+            for row in rows:
+                yield row
+                assert row["event_sha256"] in hashes
+
+    @contextmanager
+    def observed_transaction(*args, **kwargs):
+        with transaction(*args, **kwargs) as connection:
+            yield ObservedConnection(connection)
+
+    monkeypatch.setattr(store_module, "digest", observed_digest)
+    monkeypatch.setattr(store, "_tx", observed_transaction)
+    verified = store.verify()
+    assert verified["event_count"] > verified["unit_count"] == 8
+    assert store.read_result("h")["value"] == {"ok": True}
