@@ -5,6 +5,7 @@ import json
 from pathlib import Path
 import subprocess
 import sys
+from unittest.mock import MagicMock
 
 import pytest
 
@@ -22,6 +23,7 @@ class NativeFixture:
         self.state = root / "paper"
         self.available = True
         self.status = "running"
+        self.active = False
         self.unknown = False
         self.calls = []
         self.benchmark_date = SESSION
@@ -40,10 +42,12 @@ class NativeFixture:
             if self.unknown:
                 return {"operation_ok": False, "error": {"code": "RUNNER_TRANSPORT"}}
             return {"operation_ok": True, "run_id": RUN, "status": "accepted"}
-        assert not paper and request == {"run_id": RUN}
+        assert not paper
         if operation == "status":
+            assert request == {"run_id": RUN, "detail": "cards", "limit": 1}
             return {"operation_ok": True, "run_id": RUN, "status": self.status,
-                    "data": {"error": {"code": "MODEL_REQUIRED_FAILED"}}}
+                    "data": {"active": self.active, "error": {"code": "MODEL_REQUIRED_FAILED"}}}
+        assert operation in {"receipt", "verify"} and request == {"run_id": RUN}
         run = self.state / "runs" / RUN
         paths = {"receipt.json": b"{}", "work/reports/\u65e5\u62a5_20261127.html": b"<html>fixture</html>",
                  "work/reports/\u65e5\u62a5_20261127.md": b"# fixture"}
@@ -126,6 +130,25 @@ def test_unknown_admission_reattaches_then_publishes_on_original_identity(tmp_pa
     assert len(restarted.calls) == 3
 
 
+def test_completed_commit_waits_for_native_closeout_before_proof(tmp_path):
+    native = NativeFixture(tmp_path)
+    tick(tmp_path, native, clock=at(0))
+    native.calls.clear()
+    native.status = "completed"
+    native.active = True
+
+    pending = tick(tmp_path, native, clock=at(88))
+    assert pending["status"] == "running" and pending["proof"] is None
+    assert pending["artifacts"] == {}
+    assert native.calls == [("status", {"run_id": RUN, "detail": "cards", "limit": 1})]
+
+    native.active = False
+    done = tick(tmp_path, native, clock=at(89))
+    assert done["status"] == "succeeded" and done["run_id"] == RUN
+    assert done["delivered_before_deadline"] is True
+    assert [operation for operation, _ in native.calls] == ["status", "status", "receipt", "verify"]
+
+
 def test_unknown_admission_is_never_replayed_outside_start_window(tmp_path):
     native = NativeFixture(tmp_path)
     native.unknown = True
@@ -195,6 +218,25 @@ def test_native_noncompletion_never_gets_artifact(tmp_path, native_state, bot_st
     assert tick(tmp_path, native, clock=at(20))["status"] == bot_state
     row = read_session(tmp_path, Path(SESSION + ".json"))
     assert row["artifacts"] == {} and row["run_id"] == RUN
+
+
+@pytest.mark.parametrize(("operation", "seconds"), [
+    ("receipt", 900), ("verify", 900), ("run", 675), ("status", 70),
+])
+def test_native_calls_keep_operation_specific_timeout(tmp_path, monkeypatch, operation, seconds):
+    spawn = MagicMock()
+    child = spawn.return_value.__enter__.return_value
+    child.returncode = 0
+    child.communicate.return_value = (json.dumps({
+        "schema_version": "tiger.agent-result/v1", "operation": operation,
+        "operation_ok": True, "status": "accepted",
+    }).encode(), None)
+    monkeypatch.setattr(subprocess, "Popen", spawn)
+    payload = {} if operation == "run" else {"run_id": RUN}
+
+    assert Native(tmp_path).call(operation, payload, paper=operation == "run")["operation_ok"] is True
+    child.communicate.assert_called_once()
+    assert child.communicate.call_args.kwargs == {"timeout": seconds}
 
 
 def test_cli_doctor_uses_actual_tiger_without_a_key(tmp_path, monkeypatch):
