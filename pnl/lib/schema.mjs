@@ -36,10 +36,13 @@ const near = (a, b) => Math.abs(a - b) <= Math.max(0.02, Math.abs(b) * 1e-8);
 
 export const MODEL_PROFILE = 'us-public-model-required-paper-v1';
 export const REQUIRED_MODEL_STAGES = Object.freeze(['clean.llm_semantic', 'tech.sentiment', 'tech.risk', 'sector.narrative', 'decision.debate']);
+const V3_MAX_MODEL_RESPONSES = 10_000;
 const V3_MODEL_FIELDS = ['fetch_count', 'acquisition_contract', 'bundle_id', 'source_requests'];
 export function validateModelEvidence(model, version = 2) {
   const fields = ['provider', 'model', 'release', 'required', 'response_ids', 'call_count', 'required_stages', 'stage_counts', 'search_count', 'search_mode', 'all_required_completed'];
   const intelligence = version === 3;
+  const maxStageResponses = intelligence ? V3_MAX_MODEL_RESPONSES : 100;
+  const maxTotalResponses = intelligence ? V3_MAX_MODEL_RESPONSES : 500;
   shape(model, intelligence ? [...fields, ...V3_MODEL_FIELDS] : fields, 'model');
   if (model.provider !== 'deepseek' || model.model !== 'deepseek-flash' || model.required !== true || model.all_required_completed !== true) fail('A completed required DeepSeek model assessment is required', 'MODEL_REQUIRED');
   if (intelligence) {
@@ -57,12 +60,12 @@ export function validateModelEvidence(model, version = 2) {
   if (model.required_stages.length !== REQUIRED_MODEL_STAGES.length || new Set(model.required_stages).size !== REQUIRED_MODEL_STAGES.length || REQUIRED_MODEL_STAGES.some(stage => !model.required_stages.includes(stage))) fail('Every required semantic stage must be completed by the model', 'MODEL_REQUIRED');
   shape(model.stage_counts, REQUIRED_MODEL_STAGES, 'model.stage_counts');
   for (const stage of REQUIRED_MODEL_STAGES) {
-    number(model.stage_counts[stage], `model.stage_counts.${stage}`, 1, 100);
+    number(model.stage_counts[stage], `model.stage_counts.${stage}`, 1, maxStageResponses);
     if (!Number.isSafeInteger(model.stage_counts[stage])) fail('Model stage counts must be integers', 'MODEL_REQUIRED');
   }
-  number(model.call_count, 'model.call_count', REQUIRED_MODEL_STAGES.length, 500);
+  number(model.call_count, 'model.call_count', REQUIRED_MODEL_STAGES.length, maxTotalResponses);
   if (!Number.isSafeInteger(model.call_count) || model.call_count !== Object.values(model.stage_counts).reduce((sum, count) => sum + count, 0)) fail('Model response counts must reconcile with completed stages', 'MODEL_REQUIRED');
-  list(model.response_ids, 'model.response_ids', 500);
+  list(model.response_ids, 'model.response_ids', maxTotalResponses);
   if (model.response_ids.length !== model.call_count || new Set(model.response_ids).size !== model.call_count) fail('Every completed model response requires a unique provider identity', 'MODEL_REQUIRED');
   for (const id of model.response_ids) text(id, 'model.response_id', 160, /^[A-Za-z0-9][A-Za-z0-9_.:-]*$/);
   return model;
