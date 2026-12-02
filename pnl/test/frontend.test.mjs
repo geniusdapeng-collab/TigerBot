@@ -459,6 +459,45 @@ test('V3 public API and browser show verified paper registry evidence, with V2 h
   assert.match(view.byId('legacy-research-body').textContent, /历史模型指令/);
 });
 
+test('legacy hero separates market, research, and account dates while retaining only verified readouts', async t => {
+  const site = await api(t, { records: 2 });
+  const input = intelligenceResearchFixture({ executionDecisions: [instructionFixture({ action: 'buy' })] });
+  await site.researchLedger.append(input);
+  const data = await site.read();
+  assert.equal(data.latest.asOf, account(1).asOf);
+  assert.notEqual(data.latest.asOf.slice(0, 10), data.research.latest.dataAsOf);
+
+  const view = await page(data, { now: '2026-01-04T22:00:00Z' });
+  const accountClock = view.byId('as-of').textContent.replace(/^截至 /, '');
+  assert.equal(view.byId('hero-account-nav').textContent, '$101,000.00');
+  assert.equal(view.byId('hero-account-time').textContent, accountClock);
+  assert.notEqual(view.byId('hero-research-time').textContent, accountClock);
+  assert.equal(view.byId('hero-market-date').textContent, input.dataAsOf);
+  assert.equal(view.byId('hero-edition-date').textContent, `美股 · ${input.dataAsOf}`);
+  assert.equal(view.byId('hero-edition-date').hidden, false);
+  assert.equal(view.byId('hero-research-count').textContent, '1 份');
+  assert.equal(view.byId('legacy-run-id').textContent, `任务 ${input.runId}`);
+  assert.match(view.byId('legacy-evidence').textContent, /回执已核验/);
+
+  await view.reload(new Error('synthetic legacy hero refresh failure'));
+  assert.equal(view.byId('hero-account-nav').textContent, '$101,000.00');
+  assert.equal(view.byId('hero-account-time').textContent, accountClock);
+  assert.equal(view.byId('hero-market-date').textContent, '—');
+  assert.equal(view.byId('hero-edition-date').hidden, true);
+  assert.equal(view.byId('legacy-run-id').hidden, true);
+  assert.match(view.byId('legacy-evidence').textContent, /暂未核验/);
+  assert.match(view.byId('hero-status').textContent, /读取失败/);
+  await view.reload(data);
+  assert.equal(view.byId('hero-market-date').textContent, input.dataAsOf);
+
+  const stale = await page(data, { now: '2026-01-07T22:00:00Z' });
+  assert.equal(stale.byId('hero-account-time').textContent, accountClock);
+  assert.match(stale.byId('hero-data-note').textContent, /以上述快照为准/);
+  assert.equal(stale.byId('hero-market-date').textContent, input.dataAsOf);
+  assert.match(stale.byId('hero-status').textContent, /已过有效期/);
+  assert.match(stale.byId('legacy-decision').textContent, /已过有效期/);
+});
+
 test('V3 keeps an evidence-backed wait visible with zero registry calls and rejects mismatched browser proof', async t => {
   const site = await api(t, { records: 1 });
   const input = intelligenceResearchFixture({ executionDecisions: [] });
@@ -494,5 +533,8 @@ test('V3 keeps an evidence-backed wait visible with zero registry calls and reje
     assert.equal(broken.all('.instruction-entry').length, 0);
     assert.equal(broken.byId('instruction-summary').hidden, true);
     assert.equal(broken.byId('metric-nav').textContent, '$100,000.00');
+    assert.equal(broken.byId('hero-market-date').textContent, '—');
+    assert.equal(broken.byId('hero-edition-date').hidden, true);
+    assert.equal(broken.byId('legacy-run-id').hidden, true);
   }
 });

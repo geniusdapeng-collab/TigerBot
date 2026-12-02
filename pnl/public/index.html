@@ -4,44 +4,57 @@
   <meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
   <meta name="theme-color" content="#10130f">
   <meta name="description" content="Tiger PnL 投资业绩与决策记录：读懂 AI 研究的理由、风险与有效期，分开查看模型指令、真人执行和真实账户盈亏。">
-  <title>Tiger PnL｜投资业绩与决策记录</title>
+  <title>老虎全球资产管理 TGAM｜决策日报与账户账簿</title>
   <link rel="icon" href="/favicon.svg" type="image/svg+xml"><link rel="stylesheet" href="/styles.css"><script src="/app.js" defer></script>
 </head>
 <body>
 <a class="skip-link" href="#workspace">跳至研究与账户工作台</a>
 <header class="site-header" id="top"><div class="header-inner">
   <a class="brand" href="#top" aria-label="Tiger PnL 首页"><span class="brand-emblem" aria-hidden="true">T</span>TIGER<span class="brand-pnl">PnL</span></a>
-  <nav aria-label="站点导航"><a href="#research">决策日报</a><a href="#account">真实账户</a><a href="#method">交易方法</a><a href="#whitepaper">交易白皮书 ↗</a></nav>
   <button class="refresh-button" id="refresh-dashboard" type="button">刷新账簿 <span aria-hidden="true">↻</span></button>
 </div></header>
 <main>
-<section class="hero" aria-labelledby="hero-title">
-  <div class="hero-topline"><span>TIGER AI 资产管理系统</span><span>PROCESS. DISCIPLINE. THE OPEN RECORD.</span></div>
-  <div class="hero-main">
-    <div class="hero-copy"><p class="eyebrow"><span class="tiny-square"></span> 公开研究 · 真人执行 · 盈亏同记</p>
-      <h1 id="hero-title">噪声与<span class="hero-emphasis">信号</span></h1>
-      <p class="hero-description">从纷繁的公开市场信息中，筛选并核验关键的信号，<br>再据此做出决策判断。</p>
-      <div class="hero-actions"><a class="gold-button" href="#research">读本轮决策 <span aria-hidden="true">↗</span></a><a class="hero-link" href="#account">翻开真实账簿 <span aria-hidden="true">→</span></a></div>
+<section class="legacy-hero" aria-labelledby="hero-title">
+  <div class="legacy-hero-inner">
+    <p class="legacy-kicker">TIGER GLOBAL ASSET MANAGEMENT</p>
+    <div class="legacy-title-row"><h1 id="hero-title">老虎全球资产管理 <span>TGAM</span></h1><p class="legacy-edition" id="hero-edition-date" hidden></p></div>
+    <p class="legacy-motto">别人预测市场，我们执行纪律。</p>
+    <p class="legacy-description">AI 研究与纸面决策 · 美股收盘日报 · 账户公开记账</p>
+    <dl class="legacy-snapshot">
+      <div><dt>当前研究</dt><dd id="hero-status" aria-live="polite">等待读取</dd></div>
+      <div><dt>公开账户净资产</dt><dd id="hero-account-nav">—</dd></div>
+      <div><dt>已公开研究</dt><dd id="hero-research-count">—</dd></div>
+      <div><dt>本轮行情日期</dt><dd id="hero-market-date">—</dd></div>
+    </dl>
+    <div class="legacy-primary-nav" role="tablist" aria-label="研究、账户与交易理念">
+      <button type="button" role="tab" id="main-tab-research" aria-controls="main-panel-research" aria-selected="true" tabindex="0" data-tab-group="main" data-tab="research">决策日报</button>
+      <button type="button" role="tab" id="main-tab-account" aria-controls="main-panel-account" aria-selected="false" tabindex="-1" data-tab-group="main" data-tab="account">公开账户账簿</button>
+      <button type="button" role="tab" id="main-tab-method" aria-controls="main-panel-method" aria-selected="false" tabindex="-1" data-tab-group="main" data-tab="method">核心交易理念</button>
     </div>
-    <aside class="hero-brief" aria-labelledby="hero-brief-title">
-      <div class="brief-heading"><span id="hero-brief-title">当前研究状态</span><span class="brief-status" id="hero-status">正在读取</span></div>
-      <p class="hero-summary" id="hero-summary" aria-live="polite">正在读取本轮研究。完整核验前，不展示可执行的新指令。</p>
-      <div class="hero-clocks"><div><span>研究生成</span><strong id="hero-research-time">等待读取</strong></div><div><span>真实账户截至</span><strong id="hero-account-time">等待读取</strong></div></div>
-      <p class="brief-disclosure" id="hero-data-note">研究与真实账户分别更新；研究中的计划价格、股数与资金，不代表实际成交。</p>
-    </aside>
+    <p class="legacy-ticker">信号逐笔留痕，盈亏如实公开。</p>
   </div>
-  <div class="hero-bottom"><span><i class="status-dot" aria-hidden="true"></i> 盈利不加滤镜，亏损不翻篇。</span><span>研究在 paper 环境计算 · 真实交易由人执行</span><span class="hero-edition">TIGERPNL.COM</span></div>
 </section>
 <div id="connection-notice" class="connection-notice" role="status" aria-live="polite" hidden></div>
-<div class="workspace" id="workspace">
-  <div class="workspace-top"><div><p class="section-index">YOUR DAILY RESEARCH DESK</p><h2>先读决策，再核对结果。</h2></div><p class="workspace-note" id="last-read">正在读取公开记录…</p></div>
-  <div class="main-tabs" role="tablist" aria-label="研究与账户工作台">
-    <button type="button" role="tab" id="main-tab-research" aria-controls="main-panel-research" aria-selected="true" tabindex="0" data-tab-group="main" data-tab="research"><span>01</span> 决策日报 <small>看理由与风险</small></button>
-    <button type="button" role="tab" id="main-tab-account" aria-controls="main-panel-account" aria-selected="false" tabindex="-1" data-tab-group="main" data-tab="account"><span>02</span> 真实账户 <small>看持仓与盈亏</small></button>
-    <button type="button" role="tab" id="main-tab-method" aria-controls="main-panel-method" aria-selected="false" tabindex="-1" data-tab-group="main" data-tab="method"><span>03</span> 方法与验证 <small>看系统如何判断</small></button>
-  </div>
+<div class="workspace legacy-workspace" id="workspace">
   <div id="main-panel-research" class="main-panel" role="tabpanel" aria-labelledby="main-tab-research" tabindex="0" data-panel-group="main" data-panel="research">
-    <div class="reading-guide"><span class="guide-label">第一次看？</span><p>先读总览了解本轮动作，再进个股深读查看入场、撤销与风险。最后到真实账户核对团队实际做了什么。</p><a href="#method">了解阅读方式 →</a></div>
+    <section class="legacy-research-overview" id="research" aria-labelledby="legacy-record-title">
+      <div class="legacy-record-heading">
+        <div><h2 id="legacy-record-title">研究进度与交付状态</h2></div>
+        <span class="legacy-record-badge" id="legacy-delivery-badge">等待公开记录</span>
+      </div>
+      <p class="legacy-run-id" id="legacy-run-id" hidden></p>
+      <dl class="legacy-delivery-grid">
+        <div><dt>流程</dt><dd id="legacy-flow">等待读取</dd></div>
+        <div><dt>证据</dt><dd id="legacy-evidence">等待读取</dd></div>
+        <div><dt>决策</dt><dd id="legacy-decision">等待读取</dd></div>
+        <div><dt>账户</dt><dd id="legacy-account">等待读取</dd></div>
+      </dl>
+      <div class="legacy-delivery-note">
+        <p id="hero-summary">正在读取官网研究和账户记录。</p>
+        <p>研究生成 <span id="hero-research-time">等待读取</span> · 账户截至 <span id="hero-account-time">等待读取</span></p>
+        <p id="hero-data-note">研究采用纸面决策，成交与净资产来自独立账户账簿。</p>
+      </div>
+    </section>
     <div class="sub-tabs" role="tablist" aria-label="决策日报栏目">
       <button type="button" role="tab" id="research-tab-overview" aria-controls="research-panel-overview" aria-selected="true" tabindex="0" data-tab-group="research" data-tab="overview">本轮总览</button>
       <button type="button" role="tab" id="research-tab-stocks" aria-controls="research-panel-stocks" aria-selected="false" tabindex="-1" data-tab-group="research" data-tab="stocks">个股深读</button>
@@ -70,7 +83,7 @@
     </section>
   </div>
   <div id="main-panel-account" class="main-panel" role="tabpanel" aria-labelledby="main-tab-account" tabindex="0" data-panel-group="main" data-panel="account" hidden>
-    <div class="reading-guide"><span class="guide-label">真实账户</span><p>这里展示实际账户快照和真人执行回报。模型计划另记；没有新的真实凭证时，账户日期和数值保持原样。</p><a href="#methodology">查看收益口径 →</a></div>
+    <div class="reading-guide" id="account"><span class="guide-label">真实账户</span><p>这里展示实际账户快照和真人执行回报。模型计划另记；没有新的真实凭证时，账户日期和数值保持原样。</p><a href="#methodology">查看收益口径 →</a></div>
     <section class="section performance-section" id="performance" aria-labelledby="performance-title" aria-busy="true">
       <div class="section-heading">
         <div><p class="section-index">01 / PERFORMANCE</p><h2 id="performance-title">真实账户，公开作答。</h2></div>
@@ -140,6 +153,7 @@
     </section>
 
   </div>
+  <p class="workspace-note" id="last-read" role="status">正在读取公开记录…</p>
 </div>
 </main>
 <footer class="site-footer"><div class="footer-top"><a class="brand" href="#top">TIGER<span class="brand-pnl">PnL</span></a><span>一份持续书写的真实账户账簿。</span><a class="back-top" href="#top">返回顶部 ↑</a></div><div class="footer-bottom"><span>© <span id="copyright-year">2026</span> TIGER PnL · PROFIT & LOSS</span><span>记录结果，不承诺结果</span><span>TIGERPNL.COM</span></div></footer>
