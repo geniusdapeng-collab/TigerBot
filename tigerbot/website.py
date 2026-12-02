@@ -38,7 +38,12 @@ import { readFileSync } from 'node:fs';
 import { canonical, validateResearch } from './pnl/lib/schema.mjs';
 import { publicationReceiptMatches } from './pnl/publish.mjs';
 import { publicResearch } from './pnl/lib/projection.mjs';
+import { renderDecisionReport } from './pnl/lib/decision-report.mjs';
 try {
+  if (process.argv[1] === 'decision-report') {
+    renderDecisionReport(readFileSync(0));
+    process.exit(0);
+  }
   const input = JSON.parse(readFileSync(0, 'utf8'));
   if (process.argv[1] === 'record') {
     if (input.schemaVersion !== 3) throw new Error();
@@ -72,7 +77,8 @@ def _node_check(operation, input_value):
         result = subprocess.run(
             [os.environ.get("TIGERBOT_NODE", "node"), "--input-type=module", "-e",
              _NODE_CHECK, operation],
-            input=json_bytes(input_value), stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
+            input=input_value if isinstance(input_value, bytes) else json_bytes(input_value),
+            stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
             env={"PATH": os.environ.get("PATH", os.defpath)}, cwd=_SOURCE_ROOT,
             timeout=10, check=False,
         )
@@ -287,6 +293,7 @@ def publish_session(root: Path, item: dict, token: str, *, transport=_request) -
         return {"status": "blocked", "code": "PUBLICATION_AUTHORITY_REQUIRED"}
     try:
         record, report = _record(root, item)
+        _node_check("decision-report", report)
         content = _node_check("record", record)
         encoded_token = json_bytes(token).strip()[1:-1]
         if not 0 < len(content) <= _MAX_RECORD_BYTES or encoded_token in content or token.encode() in report:

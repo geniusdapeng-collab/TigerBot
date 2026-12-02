@@ -326,6 +326,9 @@ test('decision projection rejects active content inside the embedded body and va
   ]) {
     assert.throws(() => renderDecisionReport(decisionHtml('valid start', markup)), { code: 'INVALID_DECISION_REPORT' });
   }
+  assert.doesNotThrow(() => renderDecisionReport(decisionHtml('supported source and picker',
+    '<a href="http://example.test/public-record">原始来源</a>'
+    + '<svg><defs><radialGradient id="badge"><stop offset="0%"/></radialGradient></defs></svg>')));
   assert.throws(() => renderDecisionReport(Buffer.from('ordinary text')), { code: 'INVALID_DECISION_REPORT' });
   assert.throws(() => validateResearch(v3Fixture({ reportSha256: '0'.repeat(64) })), { status: 422 });
   assert.throws(() => validateResearch({ ...modelResearchFixture(), reportSha256: 'a'.repeat(64) }), { status: 422 });
