@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtemp, mkdir, writeFile, symlink, rm } from 'node:fs/promises';
+import { mkdtemp, mkdir, readFile, writeFile, symlink, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -16,10 +16,13 @@ function fixture() {
 }
 function researchFixture() { return modelResearchFixture({ idempotencyKey: 'http-research-test-0001', runId: 'unit-test-research-run-1' }); }
 
-async function setup(t) {
-  const path = await mkdtemp(join(tmpdir(), 'tiger-pnl-http-')); const publicDir = join(path, 'public');
-  await mkdir(publicDir); await writeFile(join(publicDir, 'index.html'), '<!doctype html><title>Test fixture only</title>');
-  await writeFile(join(path, 'private.txt'), 'must not be public'); await symlink(join(path, 'private.txt'), join(publicDir, 'escape.txt'));
+async function setup(t, { bundledPublic = false } = {}) {
+  const path = await mkdtemp(join(tmpdir(), 'tiger-pnl-http-'));
+  const publicDir = bundledPublic ? undefined : join(path, 'public');
+  if (publicDir) {
+    await mkdir(publicDir); await writeFile(join(publicDir, 'index.html'), '<!doctype html><title>Test fixture only</title>');
+    await writeFile(join(path, 'private.txt'), 'must not be public'); await symlink(join(path, 'private.txt'), join(publicDir, 'escape.txt'));
+  }
   const app = await createPnlServer({ dataDir: join(path, 'private-data'), token: TEST_TOKEN, publicDir });
   await new Promise(resolve => app.server.listen(0, '127.0.0.1', resolve));
   const baseUrl = `http://127.0.0.1:${app.server.address().port}`;
@@ -72,6 +75,25 @@ test('public pagination has explicit bounds and static traversal/symlink escapes
     assert.ok([400, 404].includes(result), `${path}: ${result}`);
   }
   assert.equal((await fetch(baseUrl, { method: 'POST' })).status, 405);
+});
+
+test('public hero serves the original report JPEG with the correct media type and bytes', async t => {
+  const { baseUrl } = await setup(t, { bundledPublic: true });
+  const source = await readFile(new URL('../../trading_system/hero_art.py', import.meta.url), 'utf8');
+  const encoded = source.match(/^HERO_ART_B64 = "([A-Za-z0-9+/=]+)"$/m)?.[1];
+  assert.ok(encoded, 'Original report hero asset is missing');
+  const expected = Buffer.from(encoded, 'base64');
+  const assetUrl = `${baseUrl}/tiger-hero.jpg`;
+  const banner = await fetch(assetUrl);
+  assert.equal(banner.status, 200);
+  assert.equal(banner.headers.get('content-type'), 'image/jpeg');
+  assert.equal(banner.headers.get('content-length'), String(expected.length));
+  assert.ok(Buffer.from(await banner.arrayBuffer()).equals(expected), 'Public JPEG differs from the original report asset');
+  const head = await fetch(assetUrl, { method: 'HEAD' });
+  assert.equal(head.status, 200);
+  assert.equal(head.headers.get('content-type'), 'image/jpeg');
+  assert.equal(head.headers.get('content-length'), String(expected.length));
+  assert.equal(await head.text(), '');
 });
 
 test('publisher performs actual post and receipt read-back and forbids remote HTTP/credentials/redirects', async t => {

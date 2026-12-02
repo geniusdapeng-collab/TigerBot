@@ -667,28 +667,52 @@
   }
 
   function renderDesk(data, research, connectionFailed = false) {
-    byId("hero-account-time").textContent = data?.latest ? dateTime(data.latest.asOf) : "待首笔真实记录";
-    byId("hero-research-time").textContent = data?.research?.latest ? dateTime(data.research.latest.asOf) : "待已核验研究";
-    const days = data?.latest ? Math.max(0, Math.floor((Date.now() - Date.parse(data.latest.asOf)) / 86400000)) : 0;
-    const accountNote = days >= 2 ? `真实账户距今 ${days} 天未新增记录，数值保持原快照。` : "真实账户以最后一笔已入账快照为准。";
-    byId("hero-data-note").textContent = `${accountNote} 研究使用 paper 核算；计划价格与仓位不代表实际成交。`;
+    const account = data?.latest;
+    const historyCount = data?.research?.history.length;
+    const marketDate = research?.dataAsOf.slice(0, 10);
+    const runId = research?.runId;
+    const plans = research?.executionDecisions || [];
+    const allExpired = plans.length > 0 && plans.every((row) => expiredAt(row.valid_for));
+    const buys = plans.filter((row) => row.action === "buy").length;
+    const ageDays = research ? Math.max(0, Math.floor((Date.now() - Date.parse(research.asOf)) / 86400000)) : 0;
+    const accountAge = account ? Math.max(0, Math.floor((Date.now() - Date.parse(account.asOf)) / 86400000)) : 0;
+
+    byId("hero-account-nav").textContent = account ? money(account.account.nav) : "—";
+    byId("hero-account-time").textContent = account ? dateTime(account.asOf) : "待首笔真实记录";
+    byId("hero-research-time").textContent = research ? dateTime(research.asOf) : "待已核验研究";
+    byId("hero-research-count").textContent = nonnegativeInteger(historyCount) ? `${number(historyCount)} 份` : "—";
+    byId("hero-market-date").textContent = marketDate || "—";
+    const edition = byId("hero-edition-date");
+    edition.hidden = !marketDate;
+    edition.textContent = marketDate ? `美股 · ${marketDate}` : "";
+    const deliveryId = byId("legacy-run-id");
+    deliveryId.hidden = !plainText(runId);
+    deliveryId.textContent = plainText(runId) ? `任务 ${runId}` : "";
+    byId("legacy-account").textContent = account ? `已公开 ${number(data.metrics.recordCount)} 笔账页` : connectionFailed ? "连接待恢复" : "等待首笔公开快照";
+    byId("hero-data-note").textContent = accountAge >= 2
+      ? `账户最近一次更新距今 ${accountAge} 天，以上述快照为准。研究采用纸面决策。`
+      : "研究采用纸面决策，成交与净资产来自独立账户账簿。";
+
     if (connectionFailed) {
       byId("hero-status").textContent = "读取失败 · 待重试";
-      byId("hero-summary").textContent = "本轮未能核验最新研究，暂不展示可执行的新指令。已读账户与历史记录保留原截至时间。";
+      byId("hero-summary").textContent = "最新研究未能核验。已读账户与历史记录保留原截至时间。";
+      byId("legacy-delivery-badge").textContent = "连接待恢复";
+      byId("legacy-flow").textContent = "等待重新读取";
+      byId("legacy-evidence").textContent = "暂未核验最新回执";
+      byId("legacy-decision").textContent = "暂未取得本轮决策";
+      renderResearchMetrics(null);
       return;
     }
+
     renderResearchMetrics(research);
-    if (!research) {
-      byId("hero-status").textContent = "等待完整研究";
-      byId("hero-summary").textContent = "暂时没有满足必需模型与证据条件的研究。本轮不据此给出新的交易指令，可查看历史记录与交易方法。";
-      return;
-    }
-    const plans = research.executionDecisions;
-    const allExpired = plans.length > 0 && plans.every((row) => expiredAt(row.valid_for));
-    const ageDays = Math.max(0, Math.floor((Date.now() - Date.parse(research.asOf)) / 86400000));
-    byId("hero-status").textContent = allExpired ? "历史研究 · 已过有效期" : ageDays >= 2 ? "最近研究 · 请核对有效期" : "模型研究 · 已核验";
-    byId("hero-summary").textContent = research.summary;
-    if (allExpired) byId("hero-data-note").textContent = `研究指令已过明确有效期，只作复核。${accountNote} 等待新一轮完整研究；真实执行与研究分别记账。`;
+    byId("hero-status").textContent = !research ? "等待完整研究" : allExpired ? "已过有效期" : ageDays >= 2 ? "最近公开研究" : "模型研究 · 已核验";
+    byId("legacy-delivery-badge").textContent = research ? "已发布报告" : "等待公开记录";
+    byId("legacy-flow").textContent = research ? "报告已发布" : "等待发布";
+    byId("legacy-evidence").textContent = !research ? "等待核验" : research.schemaVersion === 3 ? "模型与回执已核验" : "模型凭据已核验";
+    byId("legacy-decision").textContent = !research ? "等待本轮决策" : allExpired ? "指令已过有效期" : plans.length ? `买入 ${buys} · 观察 ${plans.length - buys}` : "本轮无新增单票计划";
+    byId("hero-summary").textContent = !research
+      ? "最新公开研究通过模型与证据核验后会显示在这里。"
+      : allExpired ? "当前指令已过有效期，保留供复核。" : "本轮研究摘要、个股理由和证据见下方日报。";
   }
 
   function renderQuicklist(research) {
@@ -735,6 +759,7 @@
       activateTab(tab.dataset.tabGroup, tab.dataset.tab);
       if (tab.dataset.tabGroup === "main") {
         window.history.replaceState(null, "", `#${tab.dataset.tab}`);
+        openHash();
       }
     });
     tab.addEventListener("keydown", (event) => {
