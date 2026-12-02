@@ -12,12 +12,17 @@
   const ACTION_NAMES = { buy: "买入指令", sell: "卖出指令", hold: "继续持有", watch: "暂不买入" };
   const PAPER_ACTION_NAMES = { buy: "纸面买入计划", watch: "纸面观察" };
   const REQUIRED_MODEL_STAGES = ["clean.llm_semantic", "tech.sentiment", "tech.risk", "sector.narrative", "decision.debate"];
+  const DECISION_REPORT_URL = "/api/public/decision-report";
+  const DECISION_REPORT_FRAME_TIMEOUT_MS = 15000;
   let dashboard = null;
   let range = "all";
   let historyExpanded = false;
   let requestPending = false;
   let lastAttemptAt = 0;
   let selectedStock = null;
+  let decisionReport = null;
+  let decisionReportPending = false;
+  let decisionReportFrameTimeout;
 
   const byId = (id) => document.getElementById(id);
   const finite = (value) => typeof value === "number" && Number.isFinite(value);
@@ -615,9 +620,79 @@
     notice.hidden = false;
   }
 
+  function removeDecisionReportFrame() {
+    window.clearTimeout(decisionReportFrameTimeout);
+    byId("decision-report-viewport").replaceChildren();
+    byId("decision-report-fallback").hidden = false;
+  }
+
+  function displayDecisionReport() {
+    byId("decision-report").hidden = !decisionReport;
+    if (!decisionReport || byId("main-panel-research").hidden || byId("research-panel-overview").hidden
+      || byId("decision-report-frame")) return;
+
+    const frame = element("iframe", "decision-report-frame is-loading");
+    frame.id = "decision-report-frame";
+    frame.setAttribute("title", `完整决策晨报（美股 ${decisionReport.marketDate}）`);
+    frame.setAttribute("sandbox", "allow-scripts");
+    frame.setAttribute("referrerpolicy", "no-referrer");
+    frame.setAttribute("aria-hidden", "true");
+    frame.setAttribute("tabindex", "-1");
+    frame.setAttribute("height", "1");
+    frame.setAttribute("src", DECISION_REPORT_URL);
+    byId("decision-report-status").textContent = "正在读取完整晨报…";
+    byId("decision-report-viewport").append(frame);
+    decisionReportFrameTimeout = window.setTimeout(() => {
+      removeDecisionReportFrame();
+      byId("decision-report-status").textContent = "暂时无法嵌入完整晨报，可在新标签页阅读。";
+    }, DECISION_REPORT_FRAME_TIMEOUT_MS);
+  }
+
+  function resizeDecisionReport(event) {
+    const frame = byId("decision-report-frame");
+    const { type, height } = event.data ?? {};
+    if (!frame || event.source !== frame.contentWindow || event.origin !== "null" || type !== "tiger-decision-report-height"
+      || !finite(height) || height < 1 || height > 200000) return;
+
+    const frameHeight = String(Math.max(240, Math.ceil(height)));
+    if (frame.getAttribute("height") !== frameHeight) frame.setAttribute("height", frameHeight);
+    if (!frame.classList.contains("is-loading")) return;
+    window.clearTimeout(decisionReportFrameTimeout);
+    frame.classList.remove("is-loading");
+    frame.removeAttribute("aria-hidden");
+    frame.removeAttribute("tabindex");
+    byId("decision-report-fallback").hidden = true;
+    byId("decision-report-status").textContent = `完整晨报 · 美股 ${decisionReport.marketDate}`;
+  }
+
+  async function readDecisionReport() {
+    if (decisionReportPending) return;
+    decisionReportPending = true;
+    const controller = new AbortController();
+    const timeout = window.setTimeout(() => controller.abort(), 12000);
+    try {
+      const response = await fetch(`${DECISION_REPORT_URL}/meta`, { headers: { Accept: "application/json" }, cache: "no-store", credentials: "omit", signal: controller.signal });
+      if (!response.ok) throw new Error(`HTTP_${response.status}`);
+      const { report } = await response.json();
+      if (report !== null && (!report || typeof report.runId !== "string" || !/^run-[a-f0-9]{32}$/.test(report.runId)
+        || !calendarDate(report.marketDate) || typeof report.sha256 !== "string"
+        || !/^[a-f0-9]{64}$/.test(report.sha256))) throw new Error("INVALID_DECISION_REPORT");
+      if (report?.sha256 !== decisionReport?.sha256) removeDecisionReportFrame();
+      decisionReport = report;
+      displayDecisionReport();
+    } catch {
+      // Keep the last displayed edition when the metadata service is temporarily unavailable.
+      return;
+    } finally {
+      window.clearTimeout(timeout);
+      decisionReportPending = false;
+    }
+  }
+
   async function loadDashboard() {
     if (requestPending) return;
     requestPending = true;
+    void readDecisionReport();
     byId("refresh-dashboard").disabled = true;
     byId("refresh-dashboard").textContent = "读取中…";
     lastAttemptAt = Date.now();
@@ -751,6 +826,7 @@
     for (const panel of document.querySelectorAll(`[data-panel-group="${group}"]`)) panel.hidden = panel.dataset.panel !== key;
     if (group === "stock") selectedStock = key;
     if (group === "main" && key === "account" && dashboard?.status === "active") window.requestAnimationFrame(renderChart);
+    if ((group === "main" && key === "research") || (group === "research" && key === "overview")) displayDecisionReport();
     if (focus) target.focus();
   }
 
@@ -808,6 +884,7 @@
   document.querySelectorAll("[data-tab-group]").forEach(bindTab);
   document.querySelectorAll("[data-open-research]").forEach((button) => button.addEventListener("click", () => activateTab("research", button.dataset.openResearch, true)));
   byId("refresh-dashboard").addEventListener("click", () => { void loadDashboard(); });
+  window.addEventListener("message", resizeDecisionReport);
   window.addEventListener("hashchange", openHash);
   openHash();
 

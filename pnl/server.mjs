@@ -7,9 +7,12 @@ import { isCliEntry } from './lib/cli.mjs';
 import { Ledger, ResearchLedger } from './lib/ledger.mjs';
 import { PnlError, validKey } from './lib/schema.mjs';
 import { dashboard, publicRecord } from './lib/projection.mjs';
+import { DECISION_REPORT_MAX_BYTES, DecisionReports } from './lib/decision-report.mjs';
 
 const HERE = dirname(fileURLToPath(import.meta.url));
 const MAX_BODY = 1_048_576;
+const REPORT_PATH = '/api/public/decision-report';
+const REPORT_WRITE_PREFIX = '/api/v1/research/decision-report/';
 const MIME = { '.html': 'text/html; charset=utf-8', '.css': 'text/css; charset=utf-8', '.js': 'text/javascript; charset=utf-8', '.svg': 'image/svg+xml', '.png': 'image/png', '.jpg': 'image/jpeg', '.webp': 'image/webp', '.ico': 'image/x-icon', '.woff2': 'font/woff2', '.txt': 'text/plain; charset=utf-8', '.json': 'application/json; charset=utf-8', '.pdf': 'application/pdf' };
 const TOKEN_HASH = token => createHash('sha256').update(token).digest();
 const validToken = token => typeof token === 'string' && token.length >= 32 && token.length <= 512 && !/\s/.test(token);
@@ -37,9 +40,19 @@ function parsePage(params) {
 }
 async function readJson(request) {
   if (!/^application\/json(?:\s*;\s*charset=utf-8)?$/i.test(request.headers['content-type'] ?? '')) throw new PnlError(415, 'JSON_REQUIRED', 'Content-Type must be application/json');
+  try {
+    return JSON.parse(new TextDecoder('utf-8', { fatal: true }).decode(await readBody(request, MAX_BODY)));
+  } catch (error) {
+    if (error instanceof PnlError) throw error;
+    if (error instanceof SyntaxError || error instanceof TypeError) throw new PnlError(400, 'INVALID_JSON', 'Body must be valid UTF-8 JSON');
+    throw error;
+  }
+}
+async function readBody(request, maxBytes) {
   if (request.headers['content-encoding']) throw new PnlError(415, 'ENCODING_NOT_SUPPORTED', 'Compressed request bodies are not supported');
   const length = request.headers['content-length'];
-  if (length && (!/^\d+$/.test(length) || +length > MAX_BODY)) throw new PnlError(413, 'BODY_TOO_LARGE', 'Body limit is 1 MiB');
+  const tooLarge = () => new PnlError(413, 'BODY_TOO_LARGE', "Body limit is " + maxBytes / 1_048_576 + " MiB");
+  if (length && (!/^\d+$/.test(length) || +length > maxBytes)) throw tooLarge();
   const chunks = []; let size = 0;
   await new Promise((accept, reject) => {
     const cleanup = () => { request.off('data', onData); request.off('end', onEnd); request.off('error', onError); request.off('aborted', onAborted); };
@@ -48,15 +61,12 @@ async function readJson(request) {
     const onEnd = () => { cleanup(); accept(); };
     const onData = chunk => {
       size += chunk.length;
-      if (size > MAX_BODY) { cleanup(); request.resume(); reject(new PnlError(413, 'BODY_TOO_LARGE', 'Body limit is 1 MiB')); return; }
+      if (size > maxBytes) { cleanup(); request.resume(); reject(tooLarge()); return; }
       chunks.push(chunk);
     };
     request.on('data', onData); request.once('end', onEnd); request.once('error', onError); request.once('aborted', onAborted);
   });
-  try {
-    const body = new TextDecoder('utf-8', { fatal: true }).decode(Buffer.concat(chunks));
-    return JSON.parse(body);
-  } catch { throw new PnlError(400, 'INVALID_JSON', 'Body must be valid UTF-8 JSON'); }
+  return Buffer.concat(chunks, size);
 }
 export async function createPnlServer({ dataDir = process.env.TIGER_PNL_DATA_DIR, token = process.env.TIGER_PNL_WRITE_TOKEN,
   researchToken = process.env.TIGER_PNL_RESEARCH_WRITE_TOKEN, publicDir = resolve(HERE, 'public') } = {}) {
@@ -75,8 +85,14 @@ export async function createPnlServer({ dataDir = process.env.TIGER_PNL_DATA_DIR
   if (dataPath === sourceRoot || dataPath.startsWith(`${sourceRoot}${sep}`) || dataPath === publicRoot || dataPath.startsWith(`${publicRoot}${sep}`)) throw new Error('Data directory must be outside the source tree and public static directory');
   const ledger = await Ledger.open(dataPath);
   let researchLedger;
-  try { researchLedger = await ResearchLedger.open(resolve(dataPath, 'research')); }
-  catch (error) { await ledger.close(); throw error; }
+  let decisionReports;
+  try {
+    researchLedger = await ResearchLedger.open(resolve(dataPath, 'research'));
+    decisionReports = await DecisionReports.open(resolve(dataPath, 'research', 'decision-reports'), researchLedger.entries);
+  } catch (error) {
+    await Promise.allSettled([researchLedger?.close(), ledger.close()]);
+    throw error;
+  }
   const server = createServer({ maxHeaderSize: 16_384 }, async (request, response) => {
     headers(response);
     try {
@@ -94,6 +110,35 @@ export async function createPnlServer({ dataDir = process.env.TIGER_PNL_DATA_DIR
       if (pathname === '/api/public/dashboard') {
         if (request.method !== 'GET') throw new PnlError(405, 'METHOD_NOT_ALLOWED', 'Method not allowed');
         json(response, 200, dashboard(ledger.entries, new Date().toISOString(), researchLedger.entries)); return;
+      }
+      if (pathname === REPORT_PATH || pathname === REPORT_PATH + '/meta') {
+        if (!['GET', 'HEAD'].includes(request.method)) throw new PnlError(405, 'METHOD_NOT_ALLOWED', 'Method not allowed');
+        const report = decisionReports.latest;
+        if (pathname.endsWith('/meta')) {
+          json(response, 200, { report: report?.meta ?? null }); return;
+        }
+        if (!report) throw new PnlError(404, 'DECISION_REPORT_NOT_FOUND', 'No complete report is available');
+        response.removeHeader('X-Frame-Options');
+        response.setHeader('Content-Security-Policy', report.policy);
+        response.writeHead(200, { 'Content-Type': MIME['.html'], 'Content-Length': report.body.length, 'Cache-Control': 'no-store' });
+        response.end(request.method === 'HEAD' ? undefined : report.body); return;
+      }
+      if (pathname.startsWith(REPORT_WRITE_PREFIX)) {
+        const scope = authorize(request, fullHash, researchHash);
+        if (!['GET', 'PUT'].includes(request.method)) throw new PnlError(405, 'METHOD_NOT_ALLOWED', 'Method not allowed');
+        const key = pathname.slice(REPORT_WRITE_PREFIX.length);
+        if (!validKey(key)) throw new PnlError(400, 'INVALID_IDEMPOTENCY_KEY', 'Invalid report key');
+        if (scope !== 'research') throw new PnlError(403, 'RESEARCH_SCOPE_REQUIRED', 'A scoped research token is required');
+        const entry = researchLedger.keys.get(key);
+        if (request.method === 'GET') {
+          json(response, 200, await decisionReports.receipt(entry)); return;
+        }
+        if (!/^text\/html(?:\s*;\s*charset=utf-8)?$/i.test(request.headers['content-type'] ?? '')) {
+          throw new PnlError(415, 'HTML_REQUIRED', 'Content-Type must be text/html');
+        }
+        if (!entry?.record.reportSha256) throw new PnlError(404, 'DECISION_REPORT_NOT_FOUND', 'No bound research record has this key');
+        const { replayed, receipt } = await decisionReports.publish(entry, await readBody(request, DECISION_REPORT_MAX_BYTES));
+        json(response, replayed ? 200 : 201, receipt); return;
       }
       if (pathname === '/api/public/records') {
         if (request.method !== 'GET') throw new PnlError(405, 'METHOD_NOT_ALLOWED', 'Method not allowed');

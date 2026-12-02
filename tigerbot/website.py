@@ -1,4 +1,4 @@
-"""Publish one verified public research record to the canonical Tiger PnL site."""
+"""Publish one verified research record and its official HTML to Tiger PnL."""
 from __future__ import annotations
 
 from datetime import date, datetime, timezone
@@ -16,7 +16,9 @@ SITE = "https://tigerpnl.com"
 _HOST = "tigerpnl.com"
 _RESEARCH = "/api/v1/research"
 _DASHBOARD = "/api/public/dashboard"
+_REPORT_META = "/api/public/decision-report/meta"
 _MAX_RECORD_BYTES = 1024 * 1024
+_MAX_REPORT_BYTES = 4 * 1024 * 1024
 _MAX_DASHBOARD_BYTES = 32 * 1024 * 1024
 _PROFILE = "us-public-intelligence-paper-v2"
 _SOURCE_ROOT = Path(__file__).resolve().parents[1]
@@ -96,6 +98,25 @@ def _same_json_value(left, right):
     return left == right
 
 
+def _report_artifact(root, item, receipt, summary):
+    market_date = summary["as_of"]["market_date"]
+    if date.fromisoformat(market_date).isoformat() != market_date:
+        raise ValueError("Invalid original report date")
+    original_path = f"work/reports/日报_{market_date.replace('-', '')}.html"
+    refs = [ref for ref in receipt["artifacts"] if ref["path"] == original_path]
+    local = item["artifacts"]["report.html"]
+    size, sha256 = local["bytes"], local["sha256"]
+    expected = {"path": original_path, "schema": "text/html", "bytes": size, "sha256": sha256}
+    if (refs != [expected] or not re.fullmatch(r"[a-f0-9]{64}", sha256)
+            or type(size) is not int or not 0 < size <= _MAX_REPORT_BYTES):
+        raise ValueError("Official HTML does not match the sealed receipt reference")
+    content = read_bytes(root, f"artifacts/{item['session']}/report.html", limit=size)
+    if len(content) != size or digest(content) != sha256:
+        raise ValueError("Official HTML artifact integrity did not match")
+    content.decode("utf-8")
+    return content
+
+
 def _record(root, item):
     if item["schema_version"] != SESSION_SCHEMA or item["status"] != "succeeded":
         raise ValueError("Session is not independently verified")
@@ -126,6 +147,7 @@ def _record(root, item):
             or disclosures["synthetic"] is not False or disclosures["execution_mode"] != "paper"
             or disclosures["model_mode"] != "enabled" or disclosures["model_required"] is not True):
         raise ValueError("Verified session is outside the public research contract")
+    report = _report_artifact(root, item, receipt, summary)
     sealed = datetime.fromisoformat(receipt["sealed_at_utc"])
     if sealed.utcoffset() is None:
         raise ValueError("Receipt seal time has no timezone")
@@ -137,13 +159,14 @@ def _record(root, item):
          "thesis": row["action_summary"], "decidedAt": as_of, "runId": run_id}
         for row in instructions
     ]
-    return {"schemaVersion": 3, "idempotencyKey": f"tigerbot-us-public-research-{session}",
-            "asOf": as_of, "runId": run_id, "receiptHash": receipt_hash, "dataAsOf": session,
-            "executionMode": "paper", "modelMode": "enabled", "status": "completed",
-            "universeSize": disclosures["scan_stats"]["universe_size"],
-            "summary": summary["action_summary"], "decisions": decisions,
-            "model": {key: summary["model"][key] for key in _PUBLIC_MODEL_FIELDS},
-            "executionDecisions": instructions}
+    record = {"schemaVersion": 3, "idempotencyKey": f"tigerbot-us-public-research-{session}",
+              "asOf": as_of, "runId": run_id, "receiptHash": receipt_hash, "dataAsOf": session,
+              "executionMode": "paper", "modelMode": "enabled", "status": "completed",
+              "universeSize": disclosures["scan_stats"]["universe_size"],
+              "summary": summary["action_summary"], "decisions": decisions,
+              "model": {key: summary["model"][key] for key in _PUBLIC_MODEL_FIELDS},
+              "executionDecisions": instructions, "reportSha256": digest(report)}
+    return record, report
 
 
 def _request(method, path, headers, body=None):
@@ -203,16 +226,71 @@ def _dashboard_matches(payload, expected):
     return any(row == expected for row in [research.get("latest"), *research["history"]])
 
 
+def _report_matches(payload, expected):
+    return all(payload.get(key) == value for key, value in expected.items())
+
+
+def _read_report(transport, path, auth, expected):
+    status, payload = _call(transport, "GET", path, auth)
+    if status == 404:
+        return None
+    if status in {401, 403}:
+        raise _PublicationError("PUBLICATION_AUTHORITY_REJECTED", "blocked")
+    if status != 200:
+        raise _PublicationError("PUBLICATION_REPORT_RECEIPT_UNAVAILABLE", "needs_reconcile")
+    if not _report_matches(payload, expected):
+        raise _PublicationError("PUBLICATION_REPORT_RECEIPT_MISMATCH", "needs_reconcile")
+    return expected
+
+
+def _public_report_matches(payload, expected):
+    metadata = payload.get("report") if isinstance(payload, dict) else None
+    if not isinstance(metadata, dict):
+        return False
+    if _report_matches(metadata, expected):
+        return True
+    try:
+        market_date = metadata["marketDate"]
+        return (date.fromisoformat(market_date).isoformat() == market_date
+                and market_date > expected["marketDate"]
+                and re.fullmatch(r"run-[a-f0-9]{32}", metadata["runId"]) is not None
+                and re.fullmatch(r"[a-f0-9]{64}", metadata["sha256"]) is not None)
+    except (KeyError, TypeError, ValueError):
+        return False
+
+
+def _publish_report(transport, record, content, auth):
+    key = record["idempotencyKey"]
+    path = f"{_RESEARCH}/decision-report/{key}"
+    public_identity = {"runId": record["runId"], "marketDate": record["dataAsOf"],
+                       "sha256": record["reportSha256"]}
+    expected = {"status": "published", **public_identity}
+    if _read_report(transport, path, auth, expected) is None:
+        status, _ = _call(transport, "PUT", path,
+                          {**auth, "Content-Type": "text/html; charset=utf-8"}, content)
+        # A lost acknowledgement resolves using the original key and the same seal.
+        if _read_report(transport, path, auth, expected) is None:
+            if status in {401, 403}:
+                raise _PublicationError("PUBLICATION_AUTHORITY_REJECTED", "blocked")
+            if status is not None and 400 <= status < 500 and status not in _RETRYABLE_HTTP:
+                raise _PublicationError("PUBLICATION_REPORT_REJECTED", "blocked")
+            raise _PublicationError("PUBLICATION_REPORT_OUTCOME_UNKNOWN", "needs_reconcile")
+    status, public = _call(transport, "GET", _REPORT_META, {"Cache-Control": "no-cache"})
+    if status != 200 or not _public_report_matches(public, public_identity):
+        raise _PublicationError("PUBLICATION_REPORT_PUBLIC_READBACK_MISSING", "needs_reconcile")
+    return expected
+
+
 def publish_session(root: Path, item: dict, token: str, *, transport=_request) -> dict:
     """Reconcile by the original key, then verify authenticated and public readbacks."""
     if not isinstance(token, str) or not re.fullmatch(r"[!-~]{32,512}", token):
         return {"status": "blocked", "code": "PUBLICATION_AUTHORITY_REQUIRED"}
     try:
-        record = _record(root, item)
+        record, report = _record(root, item)
         content = _node_check("record", record)
         encoded_token = json_bytes(token).strip()[1:-1]
-        if not 0 < len(content) <= _MAX_RECORD_BYTES or encoded_token in content:
-            raise ValueError("Invalid public record body")
+        if not 0 < len(content) <= _MAX_RECORD_BYTES or encoded_token in content or token.encode() in report:
+            raise ValueError("Invalid public record or report body")
         # Match precisely what the JS server hashes and serializes.
         record = strict_json(content)
     except _PublicationError as exc:
@@ -242,6 +320,13 @@ def publish_session(root: Path, item: dict, token: str, *, transport=_request) -
                 raise _PublicationError("PUBLICATION_OUTCOME_UNKNOWN", "needs_reconcile")
         verified = strict_json(_node_check(
             "receipts", {"readback": receipt, "post": posted, "record": record}))
+        legacy = False
+        if verified["readback"] is not True:
+            # A pre-upgrade POST may already have committed this key without an HTML hash.
+            legacy_record = {k: v for k, v in record.items() if k != "reportSha256"}
+            verified = strict_json(_node_check(
+                "receipts", {"readback": receipt, "post": posted, "record": legacy_record}))
+            legacy = verified["readback"] is True
         if (verified["readback"] is not True
                 or verified["post"] is True and posted["hash"] != receipt["hash"]
                 or not re.fullmatch(r"\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{3}Z",
@@ -250,11 +335,14 @@ def publish_session(root: Path, item: dict, token: str, *, transport=_request) -
         status, public = _call(transport, "GET", _DASHBOARD, {"Cache-Control": "no-cache"})
         if status != 200 or not _dashboard_matches(public, verified["publicRecord"]):
             raise _PublicationError("PUBLICATION_PUBLIC_READBACK_MISSING", "needs_reconcile")
+        delivery = {"report_status": "legacy_summary_only"} if legacy else {
+            "report_status": "published", "report": _publish_report(transport, record, report, auth),
+        }
     except _PublicationError as exc:
         return {"status": exc.status, "code": exc.code}
     except (ValueError, TypeError, KeyError, RecursionError):
         return {"status": "needs_reconcile", "code": "PUBLICATION_RECEIPT_MISMATCH"}
 
-    return {"status": "published_and_verified", "run_id": record["runId"],
+    return {**delivery, "status": "published_and_verified", "run_id": record["runId"],
             "receipt_sha256": record["receiptHash"], "record_sha256": receipt["hash"],
             "public_url": SITE, "receipt": {key: receipt[key] for key in _RECEIPT_FIELDS}}

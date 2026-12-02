@@ -13,6 +13,24 @@ import { modelResearchFixture } from './model-fixture.mjs';
 function account() { return { schemaVersion: 1, idempotencyKey: 'BACKUP-TEST-ONLY-ACCOUNT', asOf: '2026-01-02T21:00:00Z', account: { label: 'BACKUP UNIT TEST PRIVATE ACCOUNT', currency: 'USD', nav: 100000, cash: 100000 }, positions: [], trades: [], decisions: [], netExternalFlow: 0, provenance: { kind: 'operator_attested', evidenceSha256: digest('BACKUP UNIT TEST ONLY'), sourceRef: 'private-backup-unit-test', attestedBy: 'private-test-attestor' } }; }
 function research() { return modelResearchFixture({ idempotencyKey: 'BACKUP-TEST-ONLY-RESEARCH' }); }
 
+function reportRecord(runId, asOf, html) {
+  const fixture = modelResearchFixture({ idempotencyKey: runId, runId, asOf });
+  return {
+    ...fixture,
+    schemaVersion: 3,
+    reportSha256: digest(html),
+    model: {
+      ...fixture.model,
+      search_mode: 'intelligence_source_registry',
+      acquisition_contract: 'tiger.intelligence-acquisition.v2',
+      bundle_id: 'bundle_' + 'b'.repeat(32),
+      search_count: 4,
+      fetch_count: 6,
+      source_requests: 17,
+    },
+  };
+}
+
 async function setup(t) {
   const path = await mkdtemp(join(tmpdir(), 'tiger-pnl-backup-test-')); const dataDir = join(path, 'source');
   const a = await Ledger.open(dataDir); const r = await ResearchLedger.open(join(dataDir, 'research')); await a.append(account()); await r.append(research());
@@ -25,6 +43,7 @@ test('live backup copies immutable prefixes, excludes locks/pending, restores bo
   await writeFile(join(f.dataDir, 'records', '.pending-abcdef'), 'uncommitted unit-test data');
   const result = await backupLedger({ dataDir: f.dataDir, destination: f.destination });
   assert.equal(result.status, 'backup_restored_and_verified'); assert.equal(result.account.files, 1); assert.equal(result.research.files, 1);
+  assert.deepEqual(result.decisionReports, { files: 0 });
   assert.equal(result.account.headHash, f.a.entries[0].hash); assert.equal(result.research.headHash, f.r.entries[0].hash);
   assert.equal(await readFile(join(f.dataDir, 'writer.lock'), 'utf8'), lockBefore);
   assert.deepEqual(await readdir(join(f.destination, 'records')), ['000000000001.json']);
@@ -60,6 +79,59 @@ test('backup survives concurrent appends by capturing a valid immutable prefix p
   assert.ok(result.account.files >= 1 && result.account.files <= 6);
   const restored = await Ledger.open(f.destination); assert.equal(restored.entries.length, result.account.files); assert.equal(restored.entries.at(-1).hash, result.account.headHash); await restored.close();
   assert.equal(f.a.entries.length, 6);
+});
+
+test('backup restores exact decision report bytes for its captured research record and ignores missing or unrelated artifacts', async t => {
+  const f = await setup(t);
+  const reportDir = join(f.dataDir, 'research', 'decision-reports');
+  await mkdir(reportDir);
+  const html = '<!doctype html><html><body>晨报备份测试</body></html>';
+  const ready = reportRecord('run-' + '1'.repeat(32), '2026-01-05T21:00:00Z', html);
+  const missing = reportRecord('run-' + '2'.repeat(32), '2026-01-06T21:00:00Z', html);
+  const unrelated = 'run-' + '3'.repeat(32) + '.html';
+  await f.r.append(ready);
+  await f.r.append(missing);
+  const filename = ready.runId + '.html';
+  await writeFile(join(reportDir, filename), html);
+  await writeFile(join(reportDir, unrelated), 'not tied to the selected ledger prefix');
+  await writeFile(join(reportDir, '.pending-abcdef'), 'uncommitted unit-test artifact');
+
+  const result = await backupLedger({ dataDir: f.dataDir, destination: f.destination });
+  const restoredDir = join(f.destination, 'research', 'decision-reports');
+  assert.equal(result.research.files, 3);
+  assert.equal(result.research.headHash, f.r.entries.at(-1).hash);
+  assert.deepEqual(result.decisionReports, { files: 1 });
+  assert.deepEqual(await readdir(restoredDir), [filename]);
+  assert.equal(await readFile(join(restoredDir, filename), 'utf8'), html);
+  assert.equal((await stat(restoredDir)).mode & 0o777, 0o700);
+  assert.equal((await stat(join(restoredDir, filename))).mode & 0o777, 0o600);
+  assert.deepEqual((await readdir(reportDir)).sort(), ['.pending-abcdef', filename, unrelated]);
+});
+
+test('backup refuses changed, oversized, or symlinked decision reports without producing a success summary', async t => {
+  const f = await setup(t);
+  const reportDir = join(f.dataDir, 'research', 'decision-reports');
+  await mkdir(reportDir);
+  const html = '<!doctype html><html><body>Decision report backup fixture</body></html>';
+  const record = reportRecord('run-' + '1'.repeat(32), '2026-01-05T21:00:00Z', html);
+  await f.r.append(record);
+  const file = join(reportDir, record.runId + '.html');
+  await writeFile(file, html.replace('Decision', 'Modified'));
+  await assert.rejects(backupLedger({ dataDir: f.dataDir, destination: f.destination }), /report backup hash/);
+  await assert.rejects(stat(join(f.destination, 'backup-summary.json')), { code: 'ENOENT' });
+
+  await writeFile(file, Buffer.alloc(4 * 1024 * 1024 + 1, 'x'));
+  const oversized = join(f.path, 'backups', 'new-size-test');
+  await assert.rejects(backupLedger({ dataDir: f.dataDir, destination: oversized }), /bounded regular file/);
+  await assert.rejects(stat(join(oversized, 'backup-summary.json')), { code: 'ENOENT' });
+
+  await rm(file);
+  const outside = join(f.path, 'outside.html');
+  await writeFile(outside, html);
+  await symlink(outside, file);
+  const alternative = join(f.path, 'backups', 'new-symlink-test');
+  await assert.rejects(backupLedger({ dataDir: f.dataDir, destination: alternative }), { code: 'ELOOP' });
+  await assert.rejects(stat(join(alternative, 'backup-summary.json')), { code: 'ENOENT' });
 });
 
 test('backup CLI accepts only explicit absolute source and new destination', async () => {

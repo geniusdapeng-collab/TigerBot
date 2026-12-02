@@ -1,4 +1,6 @@
 import assert from 'node:assert/strict';
+import { createHash } from 'node:crypto';
+import { request } from 'node:http';
 import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -6,6 +8,7 @@ import test from 'node:test';
 import { canonical, digest, validateResearch } from '../lib/schema.mjs';
 import { publishRecord } from '../publish.mjs';
 import { createPnlServer } from '../server.mjs';
+import { DECISION_REPORT_MAX_BYTES, renderDecisionReport } from '../lib/decision-report.mjs';
 import { modelResearchFixture } from './model-fixture.mjs';
 
 const FULL_TOKEN = 'full-test-only-pnl-token-do-not-use-in-production';
@@ -237,4 +240,93 @@ test('v1 and v2 chains remain byte-identical after a v3 append and a restart', a
   assert.deepEqual(reopened.app.researchLedger.entries.map(({ record }) => record.schemaVersion), [1, 2, 3]);
   assert.equal(await readFile(join(records, '000000000001.json'), 'utf8'), v1);
   assert.equal(await readFile(join(records, '000000000002.json'), 'utf8'), v2);
+});
+
+const DECISION = '/api/public/decision-report';
+const ARTIFACT = '/api/v1/research/decision-report/';
+const reportDigest = bytes => createHash('sha256').update(bytes).digest('hex');
+function decisionHtml(label, extra = '') {
+  return Buffer.from("<html><head><style>body{margin:0}</style></head><body><div id='tab-daily'>"
+    + "<button onclick='showDaily(\"stock\")'>个股深度报告</button>"
+    + "<div id='daily-pane-today'><h2>今日选股漏斗 " + label + '</h2>' + extra + '</div>'
+    + "<div id='daily-pane-stock'>个股精选清单</div><div id='daily-pane-history'>策略验证</div></div>"
+    + "<div id='tab-sim'>PRIVATE_SIM_TAB</div><div id='tab-philosophy'>OTHER_TAB</div>"
+    + "<script>window.ORIGINAL_SCRIPT_MUST_NOT_EXECUTE = true;</script></body></html>");
+}
+
+test('decision report uses the verified artifact, preserves existing endpoints, and is replay-safe across restart', async t => {
+  const temp = await directory(t);
+  let { app, baseUrl, get, post } = await temp.start(RESEARCH_TOKEN);
+  assert.deepEqual(await (await get(DECISION + '/meta')).json(), { report: null });
+  assert.equal((await get(DECISION)).status, 404);
+
+  const artifact = decisionHtml('first');
+  const first = v3Fixture({ reportSha256: reportDigest(artifact) });
+  const path = ARTIFACT + first.idempotencyKey;
+  const put = (url, token, bytes, contentType = 'text/html; charset=utf-8') =>
+    fetch(baseUrl + url, { method: 'PUT', headers: { Authorization: 'Bearer ' + token, 'Content-Type': contentType }, body: bytes });
+  assert.equal((await put(path, '', artifact)).status, 401);
+  assert.equal((await put(path, FULL_TOKEN, artifact)).status, 403);
+  assert.equal((await put(path, RESEARCH_TOKEN, artifact)).status, 404);
+  assert.equal((await post(RESEARCH, RESEARCH_TOKEN, first)).status, 201);
+  assert.equal((await get(path, RESEARCH_TOKEN)).status, 404);
+  assert.equal((await put(path, RESEARCH_TOKEN, decisionHtml('altered'))).status, 422);
+  assert.equal((await put(path, RESEARCH_TOKEN, artifact, 'text/plain')).status, 415);
+  const oversizedStatus = await new Promise((resolve, reject) => {
+    const outgoing = request(baseUrl + path, { method: 'PUT', headers: {
+      Authorization: 'Bearer ' + RESEARCH_TOKEN, 'Content-Type': 'text/html',
+      'Content-Length': DECISION_REPORT_MAX_BYTES + 1,
+    } }, response => { response.resume(); resolve(response.statusCode); });
+    outgoing.on('error', reject);
+    outgoing.flushHeaders();
+  });
+  assert.equal(oversizedStatus, 413);
+  const results = await Promise.all([put(path, RESEARCH_TOKEN, artifact), put(path, RESEARCH_TOKEN, artifact)]);
+  assert.deepEqual(results.map(response => response.status).sort(), [200, 201]);
+  const report = { runId: first.runId, marketDate: first.dataAsOf, sha256: first.reportSha256 };
+  assert.deepEqual(await (await get(path, RESEARCH_TOKEN)).json(), { status: 'published', ...report });
+  assert.equal((await get(path)).status, 401);
+  const html = await get(DECISION);
+  assert.equal(html.status, 200);
+  assert.equal(html.headers.has('x-frame-options'), false);
+  assert.match(html.headers.get('content-security-policy'), /sandbox allow-scripts.*frame-ancestors 'self'/);
+  assert.match(html.headers.get('content-security-policy'), /script-src 'sha256-/);
+  assert.match(html.headers.get('content-security-policy'), /style-src-elem 'sha256-/);
+  const page = await html.text();
+  assert.match(page, /今日选股漏斗 first/);
+  assert.doesNotMatch(page, /PRIVATE_SIM_TAB|OTHER_TAB|ORIGINAL_SCRIPT_MUST_NOT_EXECUTE/);
+  assert.equal((await get('/')).headers.get('x-frame-options'), 'DENY');
+  const dashboard = await (await get('/api/public/dashboard')).json();
+  assert.equal(dashboard.research.latest.runId, first.runId);
+  assert.equal(Object.hasOwn(dashboard.research.latest, 'reportSha256'), false);
+
+  const secondHtml = decisionHtml('later');
+  const second = v3Fixture({ asOf: '2026-01-06T21:00:00Z', dataAsOf: '2026-01-06',
+    runId: 'run-' + '2'.repeat(32), idempotencyKey: 'tigerbot-v3-test-later', decisions: [], executionDecisions: [],
+    reportSha256: reportDigest(secondHtml) });
+  assert.equal((await post(RESEARCH, RESEARCH_TOKEN, second)).status, 201);
+  assert.deepEqual(await (await get(DECISION + '/meta')).json(), { report });
+  assert.equal((await put(ARTIFACT + second.idempotencyKey, RESEARCH_TOKEN, secondHtml)).status, 201);
+  assert.equal((await put(path, RESEARCH_TOKEN, artifact)).status, 200);
+  assert.match(await (await get(DECISION)).text(), /今日选股漏斗 later/);
+
+  await app.close();
+  ({ app, baseUrl, get, post } = await temp.start(RESEARCH_TOKEN));
+  assert.deepEqual(await (await get(DECISION + '/meta')).json(), {
+    report: { runId: second.runId, marketDate: second.dataAsOf, sha256: second.reportSha256 },
+  });
+  assert.match(await (await get(DECISION)).text(), /今日选股漏斗 later/);
+});
+
+test('decision projection rejects active content inside the embedded body and validates new hash field', () => {
+  for (const markup of [
+    '<script></script>', '<iframe src="#internal"></iframe>', '<img src="https://example.test/image.jpg">',
+    '<svg onload="unapproved()">', '<a href="javascript:unapproved()">evidence</a>', '<img srcset="x">',
+    '<div onClick="unapproved()">x</div>',
+  ]) {
+    assert.throws(() => renderDecisionReport(decisionHtml('valid start', markup)), { code: 'INVALID_DECISION_REPORT' });
+  }
+  assert.throws(() => renderDecisionReport(Buffer.from('ordinary text')), { code: 'INVALID_DECISION_REPORT' });
+  assert.throws(() => validateResearch(v3Fixture({ reportSha256: '0'.repeat(64) })), { status: 422 });
+  assert.throws(() => validateResearch({ ...modelResearchFixture(), reportSha256: 'a'.repeat(64) }), { status: 422 });
 });
