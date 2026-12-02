@@ -138,7 +138,41 @@ def test_publishes_only_verified_v3_fields_with_private_and_anonymous_readbacks(
     assert TEST_RESEARCH_CREDENTIAL.encode() not in site.bodies[0]
 
 
-@pytest.mark.parametrize("tamper", ["state", "proof", "summary", "artifact", "profile", "model", "link", "credential"])
+def test_native_summary_survives_node_numbers_and_keeps_private_accounting_off_wire(verified_session):
+    root, item, original, artifact = verified_session
+    summary = original["summary"]
+    summary["cash_usd"] = 100000.0
+    summary["market_value_usd"] = -0.0
+    summary["execution_decisions"][0]["target_weight"] = 0.0
+    summary["model"]["chat_accounting"] = {"observed_attempts": [{"note": "private accounting fixture"}]}
+    contents = json_bytes(original)
+    artifact.write_bytes(contents)
+    receipt_hash = hashlib.sha256(contents).hexdigest()
+    item["proof"]["receipt_sha256"] = receipt_hash
+    item["artifacts"]["receipt.json"] = {"bytes": len(contents), "sha256": receipt_hash}
+    round_trip = subprocess.run(
+        ["node", "-e", "process.stdout.write(JSON.stringify(JSON.parse(require('node:fs').readFileSync(0, 'utf8'))))"],
+        input=json_bytes(summary), capture_output=True, check=True, timeout=10,
+    )
+    item["summary"] = json.loads(round_trip.stdout)
+    assert json_bytes(item["summary"]) != json_bytes(summary)
+    assert type(item["summary"]["cash_usd"]) is int
+    assert type(item["summary"]["market_value_usd"]) is int
+
+    site = Site()
+    result = website.publish_session(root, item, TEST_RESEARCH_CREDENTIAL, transport=site)
+    assert result["status"] == "published_and_verified"
+    assert result["receipt_sha256"] == receipt_hash
+    assert artifact.read_bytes() == contents
+    assert site.record["model"] == {key: value for key, value in summary["model"].items()
+                                    if key != "chat_accounting"}
+    assert b"chat_accounting" not in site.bodies[0] and b"private accounting fixture" not in site.bodies[0]
+
+
+@pytest.mark.parametrize("tamper", [
+    "state", "proof", "summary", "numeric_value", "numeric_boolean", "numeric_string",
+    "missing_nested", "artifact", "profile", "model", "link", "credential",
+])
 def test_local_tampering_never_contacts_the_site(verified_session, tamper):
     root, item, original, artifact = verified_session
     if tamper == "state":
@@ -147,6 +181,14 @@ def test_local_tampering_never_contacts_the_site(verified_session, tamper):
         item["proof"]["ok"] = False
     elif tamper == "summary":
         item["summary"]["action_summary"] = "unbound"
+    elif tamper == "numeric_value":
+        item["summary"]["execution_decisions"][0]["target_weight"] = 0.001
+    elif tamper == "numeric_boolean":
+        item["summary"]["execution_decisions"][0]["target_weight"] = False
+    elif tamper == "numeric_string":
+        item["summary"]["execution_decisions"][0]["target_weight"] = "0"
+    elif tamper == "missing_nested":
+        del item["summary"]["execution_decisions"][0]["target_weight"]
     elif tamper == "artifact":
         artifact.write_bytes(b"changed")
     elif tamper == "link":

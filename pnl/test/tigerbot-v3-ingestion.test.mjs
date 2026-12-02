@@ -35,6 +35,16 @@ function v3Fixture(overrides = {}) {
   };
 }
 
+function withStageCounts(record, stageCounts) {
+  const callCount = Object.values(stageCounts).reduce((total, count) => total + count, 0);
+  const responseIds = Array.from({ length: callCount }, (_, index) =>
+    `00000000-0000-4000-a000-${index.toString(16).padStart(12, '0')}`);
+  return {
+    ...record,
+    model: { ...record.model, stage_counts: stageCounts, call_count: callCount, response_ids: responseIds },
+  };
+}
+
 async function directory(t) {
   const path = await mkdtemp(join(tmpdir(), 'tiger-pnl-v3-'));
   let service;
@@ -99,6 +109,47 @@ test('v3 validates the exact completed intake shape and keeps v2 proof semantics
     { account: {} },
   ]) assert.throws(() => validateResearch(v3Fixture(changes)), { status: 422 });
   assert.doesNotThrow(() => validateResearch(modelResearchFixture()));
+});
+
+test('V3 accepts the observed 542 responses without changing V2 proof limits', () => {
+  const original = v3Fixture();
+  const liveShape = withStageCounts(original, { ...original.model.stage_counts, 'clean.llm_semantic': 538 });
+  assert.equal(liveShape.model.call_count, 542);
+  assert.doesNotThrow(() => validateResearch(liveShape));
+  assert.throws(() => validateResearch({
+    ...liveShape, model: { ...liveShape.model, response_ids: Array(542).fill(liveShape.model.response_ids[0]) },
+  }), /unique provider identity/);
+  assert.throws(() => validateResearch({
+    ...liveShape, model: { ...liveShape.model, call_count: 541 },
+  }), /counts must reconcile/);
+
+  const legacy = modelResearchFixture();
+  const legacyBoundary = Object.fromEntries(legacy.model.required_stages.map(stage => [stage, 100]));
+  assert.doesNotThrow(() => validateResearch(withStageCounts(legacy, legacyBoundary)));
+  assert.throws(() => validateResearch(withStageCounts(legacy, {
+    ...legacy.model.stage_counts, 'clean.llm_semantic': 101,
+  })), /stage_counts.*outside its numeric range/);
+});
+
+test('V3 accepts 10,000 responses through HTTP and rejects larger proof counts', async t => {
+  const original = v3Fixture();
+  const boundary = withStageCounts(original, { ...original.model.stage_counts, 'clean.llm_semantic': 9_996 });
+  assert.equal(boundary.model.call_count, 10_000);
+  const { get, post } = await (await directory(t)).start(RESEARCH_TOKEN);
+  assert.equal((await post(RESEARCH, RESEARCH_TOKEN, boundary)).status, 201);
+  const { receipt } = await (await get(`${RESEARCH}/receipts/${boundary.idempotencyKey}`, RESEARCH_TOKEN)).json();
+  assert.equal(receipt.payloadHash, digest(boundary));
+  const dashboard = await (await get('/api/public/dashboard')).json();
+  assert.equal(dashboard.research.latest.model.response_count, 10_000);
+  assert.equal(Object.hasOwn(dashboard.research.latest.model, 'response_ids'), false);
+
+  assert.throws(() => validateResearch(withStageCounts(original, {
+    ...original.model.stage_counts, 'clean.llm_semantic': 9_997,
+  })), /call_count.*outside its numeric range/);
+  assert.throws(() => validateResearch({
+    ...boundary,
+    model: { ...boundary.model, response_ids: [...boundary.model.response_ids, 'extra-test-response'] },
+  }), /response_ids must be an array of at most 10000 items/);
 });
 
 test('dedicated token can publish and read back v3 research only, while legacy and account routes retain owner scope', async t => {
