@@ -29,7 +29,7 @@ export function expectedDecisionReportDigest(record) {
 
 const ALLOWED_TAGS = new Set((
   'a article b blockquote br button caption circle code col colgroup dd defs details div dl dt em g h1 h2 h3 h4 h5 ' +
-  'h6 hr i img input label li line lineargradient marker ol option p path polygon polyline pre rect section select ' +
+  'h6 hr i img input label li line lineargradient marker ol option p path polygon polyline pre radialgradient rect section select ' +
   'small span stop strong summary svg table tbody td text textpath tfoot th thead title tr tspan ul'
 ).split(' '));
 const TAG = /<\x21--[\s\S]*?-->|<(\/?)([a-z][\w-]*)(?=[\s/>])((?:[^"'<>]|"[^"]*"|'[^']*')*)>/gi;
@@ -111,7 +111,7 @@ function reportEventHashes(markup) {
       } else if (key === 'src') {
         if (tag !== 'img' || !/^data:image\/(?:jpeg|png|webp);base64,[a-z\d+/]+={0,2}$/i.test(value)) throw invalidReport();
       } else if (key === 'href') {
-        if (tag !== 'a' || !/^(?:#[a-z\d_.:-]+|https:\/\/[^<>\s]+)$/i.test(value)) throw invalidReport();
+        if (tag !== 'a' || !/^(?:#[a-z\d_.:-]+|https?:\/\/[^<>\s]+)$/i.test(value)) throw invalidReport();
       } else if (/^(?:xlink:|on|form|src|action$|autofocus$|background$|is$|ping$|poster$|data$)/i.test(key)) {
         throw invalidReport();
       }
