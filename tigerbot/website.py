@@ -22,6 +22,11 @@ _PROFILE = "us-public-intelligence-paper-v2"
 _SOURCE_ROOT = Path(__file__).resolve().parents[1]
 _RECEIPT_FIELDS = ("schemaVersion", "idempotencyKey", "sequence", "asOf", "acceptedAt",
                    "hash", "previousHash", "payloadHash", "replayed")
+_PUBLIC_MODEL_FIELDS = (
+    "provider", "model", "release", "required", "response_ids", "call_count",
+    "required_stages", "stage_counts", "search_count", "search_mode", "all_required_completed",
+    "fetch_count", "acquisition_contract", "bundle_id", "source_requests",
+)
 _RETRYABLE_HTTP = {408, 425, 429}
 
 # Reuse the site's JavaScript schema and canonical hashing. Python and JavaScript
@@ -78,6 +83,19 @@ def _node_check(operation, input_value):
     return result.stdout
 
 
+def _same_json_value(left, right):
+    # Node may return an integral float or signed zero as an integer. JSON
+    # booleans have a separate type, even though Python compares them to numbers.
+    if type(left) is not type(right):
+        return type(left) in (int, float) and type(right) in (int, float) and left == right
+    if isinstance(left, dict):
+        return left.keys() == right.keys() and all(_same_json_value(value, right[key])
+                                                   for key, value in left.items())
+    if isinstance(left, list):
+        return len(left) == len(right) and all(_same_json_value(a, b) for a, b in zip(left, right))
+    return left == right
+
+
 def _record(root, item):
     if item["schema_version"] != SESSION_SCHEMA or item["status"] != "succeeded":
         raise ValueError("Session is not independently verified")
@@ -101,7 +119,7 @@ def _record(root, item):
             or receipt["status"] != "completed"):
         raise ValueError("Original receipt identity differs")
     summary = receipt["summary"]
-    if json_bytes(summary) != json_bytes(item["summary"]):
+    if not _same_json_value(summary, item["summary"]):
         raise ValueError("Session summary differs from the verified receipt")
     disclosures = summary["disclosures"]
     if (summary["as_of"]["benchmark_last_bar"] != session
@@ -124,7 +142,8 @@ def _record(root, item):
             "executionMode": "paper", "modelMode": "enabled", "status": "completed",
             "universeSize": disclosures["scan_stats"]["universe_size"],
             "summary": summary["action_summary"], "decisions": decisions,
-            "model": summary["model"], "executionDecisions": instructions}
+            "model": {key: summary["model"][key] for key in _PUBLIC_MODEL_FIELDS},
+            "executionDecisions": instructions}
 
 
 def _request(method, path, headers, body=None):
