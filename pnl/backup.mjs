@@ -1,12 +1,15 @@
+import { createHash } from 'node:crypto';
 import { constants } from 'node:fs';
-import { mkdir, open, readdir, realpath, stat } from 'node:fs/promises';
+import { lstat, mkdir, open, readdir, realpath, stat } from 'node:fs/promises';
 import { basename, dirname, isAbsolute, resolve, sep } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { isCliEntry } from './lib/cli.mjs';
+import { DECISION_REPORT_MAX_BYTES, expectedDecisionReportDigest } from './lib/decision-report.mjs';
 import { Ledger, ResearchLedger } from './lib/ledger.mjs';
 
 const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), '..');
 const RECORD = /^\d{12}\.json$/;
+const REPORT_RUN = /^run-[a-f0-9]{32}$/;
 const belongsTo = (path, parent) => path === parent || path.startsWith(`${parent}${sep}`);
 async function syncDir(path) { const fd = await open(path, 'r'); try { await fd.sync(); } finally { await fd.close(); } }
 async function futurePath(path) {
@@ -39,6 +42,58 @@ async function copyPrefix(source, destination, filenames) {
   await syncDir(destination);
 }
 
+async function boundedReportBytes(path) {
+  let input;
+  try { input = await open(path, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK); }
+  catch (cause) { if (cause.code === 'ENOENT') return null; throw cause; }
+  try {
+    const info = await input.stat();
+    if (!info.isFile() || info.size < 1 || info.size > DECISION_REPORT_MAX_BYTES) {
+      throw new Error('Decision report backup requires a bounded regular file');
+    }
+    // Read one extra byte to detect growth without allocating beyond the size limit.
+    const bytes = Buffer.alloc(info.size + 1);
+    let offset = 0;
+    while (offset < bytes.length) {
+      const { bytesRead } = await input.read(bytes, offset, bytes.length - offset);
+      if (!bytesRead) break;
+      offset += bytesRead;
+    }
+    if (offset !== info.size) throw new Error('Decision report changed during backup');
+    return bytes.subarray(0, offset);
+  } finally { await input.close(); }
+}
+
+async function copyDecisionReports(source, target, researchEntries) {
+  const sourceDir = resolve(source, 'research', 'decision-reports');
+  let sourceInfo;
+  try { sourceInfo = await lstat(sourceDir); }
+  catch (cause) { if (cause.code === 'ENOENT') return 0; throw cause; }
+  if (!sourceInfo.isDirectory() || (await realpath(sourceDir)) !== sourceDir) {
+    throw new Error('Decision report backup source must be a local directory without symbolic links');
+  }
+
+  const targetDir = resolve(target, 'research', 'decision-reports');
+  let files = 0;
+  for (const { record } of researchEntries) {
+    const expected = expectedDecisionReportDigest(record);
+    if (!expected || !REPORT_RUN.test(record.runId)) continue;
+    const name = `${record.runId}.html`;
+    const bytes = await boundedReportBytes(resolve(sourceDir, name));
+    // The research record can be accepted before its HTML transfer finishes.
+    if (bytes === null) continue;
+    if (createHash('sha256').update(bytes).digest('hex') !== expected) {
+      throw new Error('Decision report backup hash does not match the restored research record');
+    }
+    if (files === 0) await mkdir(targetDir, { mode: 0o700 });
+    const output = await open(resolve(targetDir, name), 'wx', 0o600);
+    try { await output.writeFile(bytes); await output.sync(); } finally { await output.close(); }
+    files += 1;
+  }
+  if (files) await syncDir(targetDir);
+  return files;
+}
+
 /** Source is read-only; the restore verification runs only in a new isolated destination. */
 export async function backupLedger({ dataDir, destination }) {
   if (!isAbsolute(dataDir ?? '') || !isAbsolute(destination ?? '')) throw new Error('Backup source and destination must be absolute paths');
@@ -58,7 +113,13 @@ export async function backupLedger({ dataDir, destination }) {
   try {
     account = await Ledger.open(target); research = await ResearchLedger.open(resolve(target, 'research'));
     if (account.entries.length !== accountFiles.length || research.entries.length !== researchFiles.length) throw new Error('Restored chain length differs from the captured source prefix');
-    summary = { schemaVersion: 1, status: 'backup_restored_and_verified', createdAt: new Date().toISOString(), account: { files: accountFiles.length, headHash: account.entries.at(-1)?.hash ?? null }, research: { files: researchFiles.length, headHash: research.entries.at(-1)?.hash ?? null } };
+    const reportFiles = await copyDecisionReports(source, target, research.entries);
+    summary = {
+      schemaVersion: 1, status: 'backup_restored_and_verified', createdAt: new Date().toISOString(),
+      account: { files: accountFiles.length, headHash: account.entries.at(-1)?.hash ?? null },
+      research: { files: researchFiles.length, headHash: research.entries.at(-1)?.hash ?? null },
+      decisionReports: { files: reportFiles },
+    };
   } finally {
     const closed = await Promise.allSettled([research?.close(), account?.close()]);
     await syncDir(resolve(target, 'research')); await syncDir(target); await syncDir(dirname(target));

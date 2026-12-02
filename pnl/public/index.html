@@ -61,14 +61,23 @@
       <button type="button" role="tab" id="research-tab-history" aria-controls="research-panel-history" aria-selected="false" tabindex="-1" data-tab-group="research" data-tab="history">历史研究</button>
     </div>
     <section id="research-panel-overview" role="tabpanel" aria-labelledby="research-tab-overview" tabindex="0" data-panel-group="research" data-panel="overview">
-      <div class="section-heading"><div><p class="section-index">THE CURRENT ASSESSMENT</p><h2>本轮，怎样行动。</h2></div><span id="instruction-status" class="instruction-status" role="status">正在核验模型运行</span></div>
-      <div id="research-stamp" class="research-stamp" hidden></div>
-      <div id="instruction-summary" class="instruction-summary" hidden></div>
-      <div class="research-metrics" id="research-metrics" aria-label="本轮研究概况"><div><span>本轮扫描</span><strong>—</strong><small>等待已核验记录</small></div><div><span>买入计划</span><strong>—</strong><small>研究计划，不是实际成交</small></div><div><span>观察标的</span><strong>—</strong><small>等待条件改善</small></div><div><span>行情日期</span><strong>—</strong><small>非实时行情</small></div></div>
-      <div class="section-heading compact"><div><p class="section-index">AT A GLANCE</p><h3>先用一张表，看清每个标的。</h3></div><button class="text-button" type="button" data-open-research="stocks">逐只深入看 →</button></div>
-      <div id="decision-quicklist" class="decision-quicklist"><p class="instruction-empty">完整研究读取后，在这里查看标的与行动摘要。</p></div>
-      <details class="proof-fold"><summary>本轮模型与证据核验 <span>查看实际调用与完成阶段</span></summary><div id="model-proof" class="model-proof" hidden></div><p class="explain-note">这里展示本轮记录中的模型与证据契约。研究执行和原始回执由受控运行器独立校验；网站不连接券商，也不把模型建议直接当成成交。</p></details>
-      <div class="two-column section-gap"><article class="explain-card"><span class="card-number">READ THE PLAN</span><h3>“观察”也有明确含义</h3><p>没有通过条件的标的，保持观察。未提供的入场价、止损与股数留空；行情收盘价只是本轮引用的证据，不是一张待执行订单。</p></article><article class="explain-card"><span class="card-number">CHECK THE CLOCK</span><h3>看清日期，再看结论</h3><p>研究生成时间、行情日期和账户截至时间各不相同。已过有效期的指令保留用于复核；等待新一轮完整研究，不沿用旧指令下单。</p></article></div>
+      <div class="decision-report" id="decision-report" hidden>
+        <div class="decision-report-toolbar">
+          <p id="decision-report-status" role="status"></p>
+          <a href="/api/public/decision-report" target="_blank" rel="noopener noreferrer">在新标签页阅读晨报 <span aria-hidden="true">↗</span></a>
+        </div>
+        <div class="decision-report-viewport" id="decision-report-viewport"></div>
+      </div>
+      <div id="decision-report-fallback">
+        <div class="section-heading"><div><p class="section-index">THE CURRENT ASSESSMENT</p><h2>本轮，怎样行动。</h2></div><span id="instruction-status" class="instruction-status" role="status">正在核验模型运行</span></div>
+        <div id="research-stamp" class="research-stamp" hidden></div>
+        <div id="instruction-summary" class="instruction-summary" hidden></div>
+        <div class="research-metrics" id="research-metrics" aria-label="本轮研究概况"><div><span>本轮扫描</span><strong>—</strong><small>等待已核验记录</small></div><div><span>买入计划</span><strong>—</strong><small>研究计划，不是实际成交</small></div><div><span>观察标的</span><strong>—</strong><small>等待条件改善</small></div><div><span>行情日期</span><strong>—</strong><small>非实时行情</small></div></div>
+        <div class="section-heading compact"><div><p class="section-index">AT A GLANCE</p><h3>先用一张表，看清每个标的。</h3></div><button class="text-button" type="button" data-open-research="stocks">逐只深入看 →</button></div>
+        <div id="decision-quicklist" class="decision-quicklist"><p class="instruction-empty">完整研究读取后，在这里查看标的与行动摘要。</p></div>
+        <details class="proof-fold"><summary>本轮模型与证据核验 <span>查看实际调用与完成阶段</span></summary><div id="model-proof" class="model-proof" hidden></div><p class="explain-note">这里展示本轮记录中的模型与证据契约。研究执行和原始回执由受控运行器独立校验；网站不连接券商，也不把模型建议直接当成成交。</p></details>
+        <div class="two-column section-gap"><article class="explain-card"><span class="card-number">READ THE PLAN</span><h3>“观察”也有明确含义</h3><p>没有通过条件的标的，保持观察。未提供的入场价、止损与股数留空；行情收盘价只是本轮引用的证据，不是一张待执行订单。</p></article><article class="explain-card"><span class="card-number">CHECK THE CLOCK</span><h3>看清日期，再看结论</h3><p>研究生成时间、行情日期和账户截至时间各不相同。已过有效期的指令保留用于复核；等待新一轮完整研究，不沿用旧指令下单。</p></article></div>
+      </div>
     </section>
     <section id="research-panel-stocks" role="tabpanel" aria-labelledby="research-tab-stocks" tabindex="0" data-panel-group="research" data-panel="stocks" hidden>
       <div class="section-heading"><div><p class="section-index">THE REASON BEHIND EACH DECISION</p><h2>个股深读 · 从理由到失效。</h2></div><p class="section-aside">读懂关注理由，再看行动条件。<br>实际成交以团队回报为准。</p></div>

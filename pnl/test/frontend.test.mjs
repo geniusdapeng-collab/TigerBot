@@ -25,6 +25,7 @@ class TestNode {
     this.nodeType = nodeType; this.childNodes = []; this.attributes = new Map();
     this.listeners = new Map(); this.parentNode = null; this._text = '';
     this.style = {}; this.clientWidth = 340;
+    if (this.tagName === 'IFRAME') this.contentWindow = Object.freeze({});
     this.dataset = new Proxy({}, {
       get: (_target, key) => this.getAttribute(`data-${String(key).replace(/[A-Z]/g, letter => `-${letter.toLowerCase()}`)}`) ?? undefined,
       set: (_target, key, value) => { this.setAttribute(`data-${String(key).replace(/[A-Z]/g, letter => `-${letter.toLowerCase()}`)}`, value); return true; },
@@ -133,19 +134,28 @@ function testDocument(markup, width) {
 }
 
 const settle = async () => { for (let turn = 0; turn < 8; turn++) await new Promise(resolve => setImmediate(resolve)); };
-async function page(payload, { width = 1440, hash = '', now = '2026-01-03T22:00:00Z' } = {}) {
+async function page(payload, { width = 1440, hash = '', now = '2026-01-03T22:00:00Z', metadata = { report: null } } = {}) {
   const document = testDocument(html, width); const listeners = new Map(); const queue = [payload]; const requests = [];
+  const timers = new Map();
   const fixed = Date.parse(now); class FixedDate extends Date { constructor(...args) { super(...(args.length ? args : [fixed])); } static now() { return fixed; } }
   const window = {
     document, innerWidth: width, location: { hash, pathname: '/', search: '' },
     history: { replaceState: (_state, _unused, target) => { window.location.hash = String(target).includes('#') ? `#${String(target).split('#')[1]}` : ''; } },
     addEventListener: (name, callback) => { const list = listeners.get(name) ?? []; list.push(callback); listeners.set(name, list); },
-    matchMedia: () => ({ matches: width <= 740 }), setTimeout, clearTimeout,
+    matchMedia: () => ({ matches: width <= 740 }),
+    setTimeout: (callback, delay) => {
+      const timer = setTimeout(() => { timers.delete(timer); callback(); }, delay);
+      timers.set(timer, { callback, delay }); timer.unref();
+      return timer;
+    },
+    clearTimeout: timer => { timers.delete(timer); clearTimeout(timer); },
     setInterval: () => 1, clearInterval: () => {}, scrollTo: () => {},
     requestAnimationFrame: callback => { queueMicrotask(() => callback(fixed)); return 1; },
   };
   const fetcher = async (url, options) => {
-    requests.push({ url, options }); const next = await queue.shift();
+    requests.push({ url, options });
+    assert.ok(['/api/public/dashboard', '/api/public/decision-report/meta'].includes(url), `Unexpected fetch: ${url}`);
+    const next = await (url === '/api/public/dashboard' ? queue.shift() : metadata);
     if (next instanceof Error) throw next;
     if (next?.httpStatus) return { ok: false, status: next.httpStatus, json: async () => ({}) };
     assert.ok(next, 'Unexpected duplicate dashboard fetch');
@@ -156,8 +166,14 @@ async function page(payload, { width = 1440, hash = '', now = '2026-01-03T22:00:
   return {
     document, window, requests, byId: id => document.getElementById(id),
     all: selector => document.querySelectorAll(selector),
-    async reload(next) { queue.push(next); for (const callback of listeners.get('online') ?? []) callback(); await settle(); },
+    async reload(next, nextMetadata = metadata) { queue.push(next); metadata = nextMetadata; for (const callback of listeners.get('online') ?? []) callback(); await settle(); },
     async hash(value) { window.location.hash = value; for (const callback of listeners.get('hashchange') ?? []) callback(); await settle(); },
+    message(event) { for (const callback of listeners.get('message') ?? []) callback(event); },
+    expireTimer(delay) {
+      const pending = [...timers].find(([, item]) => item.delay === delay);
+      assert.ok(pending, `Expected ${delay} ms timer`);
+      window.clearTimeout(pending[0]); pending[1].callback();
+    },
   };
 }
 
@@ -283,6 +299,100 @@ test('old deep links reveal the correct parent panel and stock selection reveals
   assert.match(visible[0].textContent, /\$100\.00/);
 });
 
+const reportMetadata = (tag, marketDate = '2026-01-02') =>
+  ({ report: { runId: `run-${tag.repeat(32)}`, marketDate, sha256: tag.repeat(64) } });
+const reportSizeMessage = (frame, height, origin = 'null') =>
+  ({ source: frame.contentWindow, origin, data: { type: 'tiger-decision-report-height', height } });
+
+test('the complete decision report replaces only the overview summary after the matching sandboxed frame reports its height', async t => {
+  const { data } = await api(t, { records: 1, research: true });
+  const view = await page(data, { width: 390, hash: '#account', metadata: reportMetadata('a') });
+  const fallback = view.byId('decision-report-fallback');
+  assert.equal(view.byId('decision-report-frame'), null);
+  assert.equal(view.byId('main-panel-account').hidden, false);
+  assert.equal(view.byId('metric-nav').textContent, '$100,000.00');
+  view.byId('main-tab-research').click();
+  const frame = view.byId('decision-report-frame');
+  assert.equal(frame.parentElement.parentElement.parentElement.id, 'research-panel-overview');
+  assert.equal(frame.getAttribute('src'), '/api/public/decision-report');
+  assert.equal(frame.getAttribute('sandbox'), 'allow-scripts');
+  assert.equal(frame.getAttribute('referrerpolicy'), 'no-referrer');
+  assert.equal(frame.getAttribute('aria-hidden'), 'true');
+  assert.equal(fallback.hidden, false);
+  assert.match(view.byId('legacy-flow').textContent, /报告已发布/);
+  assert.match(view.byId('decision-report-status').textContent, /读取/);
+  const direct = view.byId('decision-report').querySelector('a');
+  assert.equal(direct.getAttribute('href'), '/api/public/decision-report');
+  assert.equal(direct.getAttribute('target'), '_blank');
+  for (const message of [
+    { ...reportSizeMessage(frame, 2100), source: {} },
+    reportSizeMessage(frame, 2100, 'https://example.com'),
+    reportSizeMessage(frame, '2100'),
+    reportSizeMessage(frame, Infinity),
+    reportSizeMessage(frame, 200001),
+  ]) view.message(message);
+  assert.equal(frame.getAttribute('height'), '1');
+  assert.equal(fallback.hidden, false);
+  view.message(reportSizeMessage(frame, 2100.2));
+  assert.equal(frame.getAttribute('height'), '2101');
+  assert.equal(frame.hasAttribute('aria-hidden'), false);
+  assert.equal(fallback.hidden, true);
+  assert.match(view.byId('decision-report-status').textContent, /2026-01-02/);
+  view.message(reportSizeMessage(frame, 840));
+  assert.equal(frame.getAttribute('height'), '840');
+  view.byId('research-tab-history').click();
+  assert.equal(view.byId('research-panel-history').hidden, false);
+  assert.equal(view.byId('research-panel-overview').hidden, true);
+  view.byId('main-tab-method').click();
+  assert.equal(view.byId('main-panel-method').hidden, false);
+  assert.equal(view.byId('main-panel-research').hidden, true);
+});
+
+test('refreshed metadata replaces the old frame, stale messages are ignored, and absent reports restore the summary', async t => {
+  const { data } = await api(t, { research: true });
+  const first = reportMetadata('a');
+  const view = await page(data, { metadata: first });
+  const oldFrame = view.byId('decision-report-frame');
+  view.message(reportSizeMessage(oldFrame, 2100));
+  await view.reload(data, first);
+  assert.equal(view.byId('decision-report-frame'), oldFrame);
+  await view.reload(data, new Error('synthetic metadata transport failure'));
+  assert.equal(view.byId('decision-report-frame'), oldFrame);
+  assert.equal(view.byId('decision-report-fallback').hidden, true);
+  await view.reload(data, reportMetadata('b', '2026-02-30'));
+  assert.equal(view.byId('decision-report-frame'), oldFrame);
+  await view.reload(data, reportMetadata('b', '2026-01-03'));
+  const current = view.byId('decision-report-frame');
+  assert.notEqual(current, oldFrame);
+  view.message(reportSizeMessage(oldFrame, 3999));
+  assert.equal(current.getAttribute('height'), '1');
+  assert.equal(view.byId('decision-report-fallback').hidden, false);
+  view.message(reportSizeMessage(current, 2500));
+  assert.equal(view.byId('decision-report-fallback').hidden, true);
+  assert.match(view.byId('decision-report-status').textContent, /2026-01-03/);
+  await view.reload(data, { report: null });
+  assert.equal(view.byId('decision-report-frame'), null);
+  assert.equal(view.byId('decision-report').hidden, true);
+  assert.equal(view.byId('decision-report-fallback').hidden, false);
+  assert.match(view.byId('instruction-status').textContent, /已核验/);
+});
+
+test('when the embedded report does not respond, the summary and separate reading link stay usable', async t => {
+  const { data } = await api(t, { research: true });
+  const view = await page(data, { metadata: reportMetadata('a') });
+  assert.ok(view.byId('decision-report-frame'));
+  view.expireTimer(15000);
+  assert.equal(view.byId('decision-report-frame'), null);
+  assert.equal(view.byId('decision-report-fallback').hidden, false);
+  assert.equal(view.byId('decision-report').hidden, false);
+  assert.match(view.byId('decision-report-status').textContent, /在新标签页阅读/);
+  await view.reload(data);
+  const frame = view.byId('decision-report-frame');
+  assert.ok(frame);
+  view.message(reportSizeMessage(frame, 1600));
+  assert.equal(view.byId('decision-report-fallback').hidden, true);
+});
+
 test('account history expansion and seven-day range use real observations without discarding the full ledger', async t => {
   const { data } = await api(t, { records: 9 }); const view = await page(data);
   assert.equal(view.byId('history-body').children.length, 7);
@@ -365,7 +475,7 @@ test('an in-flight read disables manual refresh and coalesces online events with
     assert.equal(view.byId('refresh-dashboard').disabled, true);
     view.byId('refresh-dashboard').click();
     await view.reload(undefined);
-    assert.equal(view.requests.length, 1);
+    assert.equal(view.requests.length, 2);
     assert.equal(view.byId('performance').getAttribute('aria-busy'), 'true');
   } finally { finish(data); }
   await settle();

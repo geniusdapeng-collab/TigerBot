@@ -187,8 +187,15 @@ export function validateRecord(record, now = Date.now()) {
 
 export function validateResearch(record, now = Date.now()) {
   const fields = ['schemaVersion', 'idempotencyKey', 'asOf', 'runId', 'receiptHash', 'dataAsOf', 'executionMode', 'modelMode', 'status', 'universeSize', 'summary', 'decisions'];
-  const structured = [2, 3].includes(record?.schemaVersion);
-  shape(record, structured ? [...fields, 'model', 'executionDecisions'] : fields, 'research');
+  const version = record?.schemaVersion;
+  const structured = [2, 3].includes(version);
+  if (structured) fields.push('model', 'executionDecisions');
+  if (version === 3 && Object.hasOwn(record, 'reportSha256')) {
+    fields.push('reportSha256');
+    text(record.reportSha256, 'reportSha256', 64, /^[a-f0-9]{64}$/);
+    if (/^0+$/.test(record.reportSha256)) fail('reportSha256 cannot be a placeholder');
+  }
+  shape(record, fields, 'research');
   if (![1, 2, 3].includes(record.schemaVersion)) fail('Research schemaVersion must be 1, 2 or 3');
   if (!validKey(record.idempotencyKey)) fail('idempotencyKey must be 8-128 safe characters');
   time(record.asOf, 'asOf');

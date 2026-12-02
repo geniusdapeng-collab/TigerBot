@@ -64,5 +64,5 @@ def _publish_next(root, token, clock, publisher):
         state = {**outcome, "schema_version": SCHEMA, "session": session, "run_id": item["run_id"],
                  "receipt_sha256": (item.get("proof") or {}).get("receipt_sha256"), "checked_at": clock().isoformat()}
         atomic_json(root, relative, state)
-        return {key: state[key] for key in ("session", "run_id", "status", "code") if key in state}
+        return {key: state[key] for key in ("session", "run_id", "status", "code", "report_status") if key in state}
     return {"status": "no_verified_report_pending"}
