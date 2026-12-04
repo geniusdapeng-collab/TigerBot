@@ -37,6 +37,45 @@ const ATTRIBUTE = /\s+([a-z][\w:.-]*)(?:\s*=\s*(?:"([^"]*)"|'([^']*)'))?/iy;
 const CSS = '.wrap{max-width:none;padding:0 0 16px}.wrap>:first-child{margin-top:0}html{overflow-x:hidden}';
 const SCRIPT = String.raw`
 const wrap = document.querySelector('main');
+function showRecordedOpinions() {
+  const daily = document.getElementById('tab-daily');
+  if (!daily || daily.querySelector('#selection-opinions')) return;
+  const section = document.createElement('section');
+  function append(parent, tag, text) {
+    const element = document.createElement(tag);
+    element.textContent = text;
+    parent.append(element);
+    return element;
+  }
+  section.id = 'selection-opinions';
+  append(section, 'h2', '本期选股与买入意见');
+  append(section, 'p', '以下摘自当期逐股判断。每只列出当时的入选理由、系统买入意见及复核条件。是否实际交易由你决定。');
+  for (const card of daily.querySelectorAll('article[data-research-security]')) {
+    const fields = new Map(Array.from(card.querySelectorAll('dt'), dt => [dt.textContent, dt.nextElementSibling?.textContent]));
+    const why = fields.get('为什么关注');
+    const original = fields.get('原始判断');
+    const symbol = card.querySelector('h3')?.textContent;
+    if (!why || !symbol || !original) continue;
+    const article = document.createElement('article');
+    article.className = 'card';
+    append(article, 'h3', symbol);
+    append(article, 'p', '为什么入选　' + why);
+    const buy = card.dataset.state === 'BUY' && fields.get('纸面计划')?.startsWith('入场参考');
+    append(article, 'strong', buy ? '系统意见 · 建议买入（纸面计划）' : '系统意见 · 暂不建议买入');
+    const gap = card.dataset.state === 'WAIT_EVIDENCE';
+    append(article, 'p', gap ? '当期必需研究证据仍有缺口。' + (fields.get('纸面计划')?.startsWith('仅观察') ? original : '') : original);
+    const condition = fields.get('入场条件');
+    if (condition) {
+      const detail = document.createElement('details');
+      append(detail, 'summary', '复核条件');
+      append(detail, 'p', condition);
+      article.append(detail);
+    }
+    section.append(article);
+  }
+  if (section.querySelector('article')) daily.prepend(section);
+}
+showRecordedOpinions();
 function showDaily(name) {
   for (const pane of ['today', 'stock', 'history']) {
     document.getElementById('daily-pane-' + pane).style.display = pane === name ? '' : 'none';
