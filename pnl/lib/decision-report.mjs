@@ -1,4 +1,4 @@
-import { constants } from 'node:fs';
+import { constants, readFileSync } from 'node:fs';
 import { link, lstat, mkdir, open, readdir, unlink } from 'node:fs/promises';
 import { createHash, randomUUID } from 'node:crypto';
 import { join } from 'node:path';
@@ -35,6 +35,8 @@ const ALLOWED_TAGS = new Set((
 const TAG = /<\x21--[\s\S]*?-->|<(\/?)([a-z][\w-]*)(?=[\s/>])((?:[^"'<>]|"[^"]*"|'[^']*')*)>/gi;
 const ATTRIBUTE = /\s+([a-z][\w:.-]*)(?:\s*=\s*(?:"([^"]*)"|'([^']*)'))?/iy;
 const CSS = '.wrap{max-width:none;padding:0 0 16px}.wrap>:first-child{margin-top:0}html{overflow-x:hidden}';
+const labelScript = readFileSync(new URL('../public/stock-directory.js', import.meta.url), 'utf8');
+const chartScript = readFileSync(new URL('../public/stock-paths.js', import.meta.url), 'utf8');
 const SCRIPT = String.raw`
 const wrap = document.querySelector('main');
 function showRecordedOpinions() {
@@ -76,6 +78,17 @@ function showRecordedOpinions() {
   if (section.querySelector('article')) daily.prepend(section);
 }
 showRecordedOpinions();
+for (const heading of document.querySelectorAll('#tab-daily h3, #tab-daily td b')) {
+  const symbol = heading.textContent.trim();
+  const meta = window.tigerStockDirectory[symbol];
+  if (Array.isArray(meta) && !heading.parentElement.textContent.includes(meta[0])) heading.textContent = [symbol, ...meta].join(' · ');
+}
+for (const card of document.querySelectorAll('#selection-opinions article')) {
+  const symbol = card.querySelector('h3')?.textContent.split(' · ')[0]?.trim();
+  if (!card.querySelector('svg') && dailyHistory?.cohorts?.[dailySession]?.stocks[symbol]) {
+    card.append(window.tigerStockChart(dailyHistory, dailySession, symbol, false));
+  }
+}
 function showDaily(name) {
   for (const pane of ['today', 'stock', 'history']) {
     document.getElementById('daily-pane-' + pane).style.display = pane === name ? '' : 'none';
@@ -160,7 +173,12 @@ function reportEventHashes(markup) {
   return [...hashes].sort();
 }
 
-export function renderDecisionReport(bytes) {
+export function renderDecisionReport(bytes, history = null, day = null) {
+  const sessions = history && day ? Object.fromEntries(Object.entries(history.cohorts)
+    .filter(([key]) => key <= day).sort(([a], [b]) => b.localeCompare(a)).slice(0, 6)) : {};
+  const historyJson = JSON.stringify({ cohorts: sessions }).replaceAll('<', '\\u003c');
+  const projection = labelScript + chartScript + '\nconst dailyHistory=' + historyJson
+    + ';const dailySession=' + JSON.stringify(day) + ';\n' + SCRIPT;
   let raw;
   try { raw = new TextDecoder('utf-8', { fatal: true }).decode(bytes); } catch { throw invalidReport(); }
   if (raw.includes('\u0000')) throw invalidReport();
@@ -175,14 +193,14 @@ export function renderDecisionReport(bytes) {
         !new RegExp('id=(["\'])daily-pane-' + pane + '\\1').test(section))) throw invalidReport();
 
   const hashes = reportEventHashes(section);
-  const scriptPolicy = [cspHash(SCRIPT), "'unsafe-hashes'", ...hashes].join(' ');
+  const scriptPolicy = [cspHash(projection), "'unsafe-hashes'", ...hashes].join(' ');
   const policy = "default-src 'none'; img-src data:; script-src " + scriptPolicy
     + "; style-src 'unsafe-inline'; style-src-elem " + [cspHash(styles), cspHash(CSS)].join(' ')
     + "; style-src-attr 'unsafe-inline'; sandbox allow-scripts; base-uri 'none'; form-action 'none'; frame-ancestors 'self'";
   const body = Buffer.from('<!doctype html><html lang="zh-CN"><head><meta charset="utf-8">'
     + '<meta name="viewport" content="width=device-width,initial-scale=1"><title>Tiger 决策日报</title>'
     + '<style>' + styles + '</style><style>' + CSS + '</style></head>'
-    + '<body><main class="wrap">' + section + '</main><script>' + SCRIPT + '</script></body></html>');
+    + '<body><main class="wrap">' + section + '</main><script>' + projection + '</script></body></html>');
   return { body, policy };
 }
 
