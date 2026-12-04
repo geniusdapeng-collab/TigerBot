@@ -8,7 +8,7 @@ import { Ledger, ResearchLedger } from './lib/ledger.mjs';
 import { PnlError, validKey } from './lib/schema.mjs';
 import { openHistory } from './lib/recommendation-history.mjs';
 import { dashboard, publicRecord } from './lib/projection.mjs';
-import { DECISION_REPORT_MAX_BYTES, DecisionReports } from './lib/decision-report.mjs';
+import { DECISION_REPORT_MAX_BYTES, DecisionReports, renderDecisionReport } from './lib/decision-report.mjs';
 
 const HERE = dirname(fileURLToPath(import.meta.url));
 const MAX_BODY = 1_048_576;
@@ -87,6 +87,7 @@ export async function createPnlServer({ dataDir = process.env.TIGER_PNL_DATA_DIR
   const ledger = await Ledger.open(dataPath);
   let researchLedger;
   let decisionReports;
+  let projected;
   let stockHistory;
   try {
     researchLedger = await ResearchLedger.open(resolve(dataPath, 'research'));
@@ -123,10 +124,16 @@ export async function createPnlServer({ dataDir = process.env.TIGER_PNL_DATA_DIR
           json(response, 200, { report: report?.meta ?? null }); return;
         }
         if (!report) throw new PnlError(404, 'DECISION_REPORT_NOT_FOUND', 'No complete report is available');
+        const history = stockHistory.current;
+        if (history.asOf && (projected?.history !== history || projected?.report !== report)) {
+          const { bytes } = await decisionReports.verified(report.entry);
+          projected = { ...renderDecisionReport(bytes, history, report.meta.marketDate), history, report };
+        }
+        const view = projected?.report === report ? projected : report;
         response.removeHeader('X-Frame-Options');
-        response.setHeader('Content-Security-Policy', report.policy);
-        response.writeHead(200, { 'Content-Type': MIME['.html'], 'Content-Length': report.body.length, 'Cache-Control': 'no-store' });
-        response.end(request.method === 'HEAD' ? undefined : report.body); return;
+        response.setHeader('Content-Security-Policy', view.policy);
+        response.writeHead(200, { 'Content-Type': MIME['.html'], 'Content-Length': view.body.length, 'Cache-Control': 'no-store' });
+        response.end(request.method === 'HEAD' ? undefined : view.body); return;
       }
       if (pathname.startsWith(REPORT_WRITE_PREFIX)) {
         const scope = authorize(request, fullHash, researchHash);
