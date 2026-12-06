@@ -51,7 +51,10 @@ _LEGACY_POLICY = {key: value for key, value in _PREVIOUS_POLICY.items()
                   if key not in {"segment_contract", "segment_max_count",
                                  "segment_input_token_limit",
                                  "segment_context_characters"}}
-_ACCEPTED_POLICIES = (_POLICY, _PREVIOUS_POLICY, _LEGACY_POLICY)
+_BEFORE_DOCUMENT_RETRY = deepcopy(_POLICY)
+_POLICY.update(rejected_native_contract="tiger.rejected-native/document-retry-v2",
+               segment_input_token_limit=65536, segment_max_count=256)
+_ACCEPTED_POLICIES = (_POLICY, _BEFORE_DOCUMENT_RETRY, _PREVIOUS_POLICY, _LEGACY_POLICY)
 
 
 def research_work_policy(*, legacy: bool = False) -> dict:

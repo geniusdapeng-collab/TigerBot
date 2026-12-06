@@ -60,3 +60,20 @@ def test_skips_old_incomplete_and_corrupt_session_records(tmp_path, caplog):
     atomic_json(tmp_path, "sessions/2026-11-28.json", {"schema_version": None})
     assert publish_next(tmp_path, "fixture", clock=lambda: NOW)["status"] == "no_verified_report_pending"
     assert "Cannot read a TigerBot session" in caplog.text
+
+
+def test_failed_daily_notice_has_only_date_and_public_code_and_ack_is_reused(tmp_path):
+    from tigerbot.site_delivery import publish_daily_status
+    import json
+    due = NOW.astimezone(BEIJING).replace(hour=7)
+    item = new_session('2026-11-29', due, due.replace(hour=9))
+    record(tmp_path, item, NOW, 'failed', 'MODEL_OUTPUT_TRUNCATED', 'private message')
+    expected = {'reportDate':'2026-11-30','code':'MODEL_OUTPUT_TRUNCATED'}
+    dispatched = []
+    def transport(method, url, headers, body):
+        dispatched.append(json.loads(body))
+        assert method == 'PUT' and url.endswith('/daily-status')
+        return 200, expected
+    assert publish_daily_status(tmp_path,'fixture',clock=lambda: NOW,transport=transport)['status'] == 'daily_failure_visible'
+    assert publish_daily_status(tmp_path,'fixture',clock=lambda: NOW,transport=transport) is None
+    assert dispatched == [expected]

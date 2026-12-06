@@ -40,18 +40,16 @@ def utc_now():
 
 
 def morning(now: datetime):
-    """Select the US session whose close falls on this Beijing calendar day."""
+    """Return the New York assessment date for each Beijing morning."""
     if now.tzinfo is None or now.utcoffset() is None:
         raise ValueError("Morning schedule requires a timezone-aware clock")
     local_date = now.astimezone(BEIJING).date()
     due = datetime.combine(local_date, time(7), BEIJING)
     close = completed_session(due)
-    if close.astimezone(BEIJING).date() != local_date:
-        return None
     # The native system must also have a verified next session for signal expiry.
     next_scheduled_close(close.date())
     deadline = datetime.combine(local_date, time(9), BEIJING)
-    return close.date().isoformat(), due, deadline
+    return due.astimezone(NEW_YORK).date().isoformat(), due, deadline
 
 
 def latest_start(deadline):
@@ -60,6 +58,8 @@ def latest_start(deadline):
 
 def new_session(session, due, deadline):
     return {"schema_version": SESSION_SCHEMA, "session": session, "due_at": due.isoformat(),
+            "report_date": due.astimezone(BEIJING).date().isoformat(),
+            "market_close_date": completed_session(due).date().isoformat(),
             "deadline_at": deadline.isoformat(), "updated_at": None, "status": "waiting",
             "run_id": None, "error": None, "summary": None, "proof": None, "artifacts": {},
             "submission_started": False, "delivered_before_deadline": None, "events": []}
@@ -105,6 +105,8 @@ class Native:
         env.pop(TIGERBOT_NATIVE_PREPARATION_ENV, None)
         tigerbot_run = operation == "run" and paper and payload.get("profile") == PROFILE
         if tigerbot_run:
+            env["TIGERBOT_SPEND_DB"] = str(self.root / "deepseek-spend.sqlite")
+            env["TIGERBOT_SPEND_POLICY"] = os.environ.get("TIGERBOT_SPEND_POLICY", "/etc/tigerbot/model-budget.json")
             env[TIGERBOT_NATIVE_PREPARATION_ENV] = str(TIGERBOT_NATIVE_PREPARATION_SECONDS)
         args = [os.environ.get("TIGERBOT_NODE", "node"), str(ENGINE / "scripts/tiger-agent.mjs"),
                 operation, "--python", os.environ.get("TIGERBOT_PYTHON", sys.executable),
@@ -180,7 +182,7 @@ def publish(root, native, item, now):
         admitted = datetime.fromisoformat(as_of["admitted_at_utc"])
         due = datetime.fromisoformat(item["due_at"])
         deadline = datetime.fromisoformat(item["deadline_at"])
-        if (as_of["benchmark_last_bar"] != item["session"]
+        if (as_of["benchmark_last_bar"] != completed_session(due).date().isoformat()
                 or not due <= admitted <= deadline - timedelta(seconds=RUNTIME_SECONDS)
                 or as_of["market_date"] != admitted.astimezone(NEW_YORK).date().isoformat()
                 or summary["disclosures"]["synthetic"] is not False
@@ -274,7 +276,11 @@ def process(root, native, item, clock):
         return record(root, item, clock(), "cancelled", "CANCELLED", "原运行已停止。")
     if status in {"failed", "blocked", "completed_degraded"}:
         code = native_code(response.get("data", {}), "NATIVE_" + status.upper())
-        return record(root, item, clock(), "failed", code, "Tiger 原运行未通过完整研究交付条件。")
+        messages = {"DAILY_SPEND_LIMIT": "剩余预算不足以发起下一次请求。",
+                    "SPEND_AUTHORIZATION_BLOCKED": "本场费用授权或供应商费率未通过核验。",
+                    "MODEL_BALANCE_INSUFFICIENT": "模型服务余额不足，本场研究已停止。",
+                    "MODEL_OUTPUT_TRUNCATED": "文档提取输出被截断，本场未取得完整研究结果。"}
+        return record(root, item, clock(), "failed", code, messages.get(code, "Tiger 原运行未通过完整研究交付条件。"))
     return record(root, item, clock(), "needs_reconcile", "STATUS_UNAVAILABLE", "等待了解原运行状态。")
 
 

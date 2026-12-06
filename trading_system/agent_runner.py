@@ -55,6 +55,7 @@ EXIT_CODES = {
     "RESUME_UNSUPPORTED": 8, "RESUME_NOT_RETRYABLE": 8,
     "SUPPLEMENT_UNAVAILABLE": 6, "SUPPLEMENT_SCOPE_INVALID": 2,
     "CANCEL_UNSUPPORTED": 8,
+    "DAILY_SPEND_LIMIT": 8, "SPEND_AUTHORIZATION_BLOCKED": 8, "MODEL_BALANCE_INSUFFICIENT": 8, "MODEL_OUTPUT_TRUNCATED": 8,
     "RESEARCH_UNITS_INCOMPLETE": 8, "CONTRACT_INVALID": 2, "SEGMENTS_INVALID": 2,
     "TIMEOUT": 9, "TASK_DEADLINE": 9, "TASK_CANCELLED": 9, "INTERRUPTED": 9, "CANCELLED": 130,
 }
@@ -374,6 +375,11 @@ def _submit(state: Path, request: dict, *, source: Path,
         # The account and run locks still exclude competing writes while proof runs.
         if parent is not None and extend_parent_preparation is not None:
             extend_parent_preparation()
+        if "TIGERBOT_SPEND_DB" in os.environ:
+            atomic_json(run, "scheduled-spend.json", {
+                "ledger": os.environ["TIGERBOT_SPEND_DB"],
+                "policy": os.environ["TIGERBOT_SPEND_POLICY"],
+            }, exclusive=True)
         frozen_source = freeze_source(run, source)
         if runtime_input is not None:
             atomic_json(run, "runtime-input.json", runtime_input, exclusive=True)

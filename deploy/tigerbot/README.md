@@ -58,12 +58,23 @@ ssh -N -L 8765:127.0.0.1:8765 operator@YOUR_ECS_HOST
 
 ## 每天什么时候运行
 
-- systemd 在北京时间 07:00 至 09:55 每五分钟检查一次。TigerBot 按纽约交易日历和计划收盘时点判断新计划，并用稳定身份回读既有任务。美东周五的收盘结果对应北京时间周六早晨。09:00 后的检查用于回读迟到状态。当前原生日历覆盖 2024–2028 年，长期运行需随原生日历维护更新。
+- systemd 在北京时间 07:00 至 09:55 每五分钟检查一次。TigerBot 每个北京时间自然日创建独立计划，按纽约交易日历取得最近已完成的收盘，并用稳定身份回读既有任务。美东周五的收盘结果对应北京时间周六早晨。09:00 后的检查用于回读迟到状态。当前原生日历覆盖 2024–2028 年，长期运行需随原生日历维护更新。
 - 开机和错过周期时，定时器会补一次检查。是否允许新任务取决于当前截止窗口。定时器触发后，工作台按原生查询和验证结果更新状态。
 - 原生工作流使用仓库的 90 分钟受信运行策略，并在完成后独立验真。如果数据源、模型或验真超期，以工作台的实际状态和截止事件为准。
 - 只要原生子进程仍在，systemd 就将 Worker 所在 cgroup 视为活动实例，计划触发沿用这个实例。主动停止 Worker 会向整个 cgroup 发终止信号。重启后按持久记录核对任务。 [systemd timer](https://www.freedesktop.org/software/systemd/man/255/systemd.timer.html) [systemd calendar](https://www.freedesktop.org/software/systemd/man/255/systemd.time.html) [systemd kill](https://www.freedesktop.org/software/systemd/man/255/systemd.kill.html)
 
-## 每个交易日发布到 Tiger 官网
+## 每日研究的费用授权
+
+在既有服务的 `/etc/tigerbot/model-budget.json` 配置所有者批准的整数人民币日上限
+`daily_cny` 和含当天的截止日期 `valid_through`（YYYY-MM-DD），文件应由管理员持有且允许研究服务读取。
+研究工人按北京时间计算每日费用，首次付费请求先核对 DeepSeek 官方中文价目表。
+聊天按模型输入上界和请求允许的最大输出预占，收到完整用量后按高峰未命中价保守结算。
+独立搜索及抓取逐笔计入。结果未知保留预占，重试需要新预占。服务重启复用
+`/var/lib/tigerbot/deepseek-spend.sqlite`。额外收费的第三方发现凭据不进入定时研究进程。
+可用金额不足、授权过期或价目表无法核验时停止新的付费调用。
+[DeepSeek 官方价目表](https://api-docs.deepseek.com/zh-cn/quick_start/pricing/)
+
+## 每个北京时间自然日发布到 Tiger 官网
 
 先在 [Tiger PnL](https://tigerpnl.com/) 的现有主机更新本站的 `pnl/` 发行件，按 [PnL 部署与回滚](../../pnl/deploy/README.md) 保留既有真实账户与研究链。确认新版研究入口、原有公开看板和历史回执均可用。在官网主机的私有运行环境设置独立 `TIGER_PNL_RESEARCH_WRITE_TOKEN`。通过受限加密通道把同值交给新 Bot 主机的 `/etc/tigerbot/tiger-pnl-research-key`，由 root 管理，权限为 `0600`。Bot 只需要这枚研究凭据。
 
@@ -79,7 +90,7 @@ sudo systemctl list-timers --all tigerbot-tick.timer tigerbot-publish.timer
 
 发布器在北京时间 07:00 至 10:58 每两分钟尝试发送一份已验真的待发晨报，并在开机后复查。它先将原生回执中的 HTML 文件摘要和结构化结论登记到公开研究账簿，按原幂等键核对私有回执和匿名看板。然后用同一研究凭据上传原件字节，核对专用回执中的运行编号、市场日和原件 SHA-256，再检查官网当前晨报的公开元信息。浏览器在「决策日报」中阅读完整的决策正文。历史摘要回执继续可回读，已有摘要的幂等记录按原有内容保留。
 
-HTML 上传上限为 4 MiB。发布器仅提交被原生回执封存且通过独立验真的 `report.html`，原始输入、完整原生回执及模型供应商响应编号留在原生状态目录。发布与研究分别留存状态，发布回执在 `/var/lib/tigerbot/website/<纽约交易日>.json`。
+HTML 上传上限为 4 MiB。发布器仅提交被原生回执封存且通过独立验真的 `report.html`，原始输入、完整原生回执及模型供应商响应编号留在原生状态目录。发布与研究分别留存状态，发布回执在 `/var/lib/tigerbot/website/<接单时的纽约日期>.json`。
 
 停止外发时先禁用 `tigerbot-publish.timer`，再查看 `tigerbot-publish.service` 是否仍在执行。若请求结果未知，按原发布键回读后处理。保留两边原有数据和已接受的网站记录。
 
@@ -91,7 +102,7 @@ sudo journalctl -u tigerbot-tick.service -n 100 --no-pager
 sudo systemd-analyze calendar --iterations=4 '*-*-* 07..09:00/5:00 Asia/Shanghai'
 ```
 
-首个有效交易日在工作台回读交易日、Tiger `run_id`、行情时点、原生报告及回执 SHA，核对原生 `receipt` 与 `verify` 的运行身份和哈希。结果保存在工作台私有收件箱，可记录入队、完成和入箱时间。
+首次定时运行当日在工作台回读交易日、Tiger `run_id`、行情时点、原生报告及回执 SHA，核对原生 `receipt` 与 `verify` 的运行身份和哈希。结果保存在工作台私有收件箱，可记录入队、完成和入箱时间。
 
 升级前停止定时器，让正在执行的 Worker 自行结案。核对未结任务并备份持久数据目录后再切换版本。回退时保留原数据、运行编号和回执，按兼容性核对后恢复定时器。按需停机计费可交由阿里云调度开启实例并保留磁盘，关机期间机内定时器无法启动实例。
 

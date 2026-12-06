@@ -118,8 +118,8 @@ def validate_attempt(value, inputs):
     fields = {"schema", "call_id", "ordinal", "request_sha256", "transport", "response",
         "response_sha256", "content_redacted", "reasoning_state", "fingerprint_valid", "transport_diagnostic"}
     expected = contract_schemas(inputs.get("response_observation_contract", CONTRACT))["attempt"]
-    from .rejected_native import CONTRACT as REJECTED_NATIVE_CONTRACT
-    rejection_enabled = inputs.get("rejected_native_contract") == REJECTED_NATIVE_CONTRACT
+    from .rejected_native import CONTRACTS as REJECTED_NATIVE_CONTRACTS
+    rejection_enabled = inputs.get("rejected_native_contract") in REJECTED_NATIVE_CONTRACTS
     if "rejected_native_contract" in inputs and not rejection_enabled:
         raise ValueError("Unknown rejected native contract")
     allowed_fields = (fields, fields | {"rejected_native"}) if rejection_enabled else (fields,)

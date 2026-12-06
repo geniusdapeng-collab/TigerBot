@@ -6,8 +6,9 @@ import { fileURLToPath } from 'node:url';
 import { isCliEntry } from './lib/cli.mjs';
 import { Ledger, ResearchLedger } from './lib/ledger.mjs';
 import { PnlError, validKey } from './lib/schema.mjs';
+import { openDailyStatus } from './lib/daily-status.mjs';
 import { openHistory } from './lib/recommendation-history.mjs';
-import { dashboard, publicRecord } from './lib/projection.mjs';
+import { beijingReportDate, dashboard, publicRecord } from './lib/projection.mjs';
 import { DECISION_REPORT_MAX_BYTES, DecisionReports, renderDecisionReport } from './lib/decision-report.mjs';
 
 const HERE = dirname(fileURLToPath(import.meta.url));
@@ -70,7 +71,7 @@ async function readBody(request, maxBytes) {
   return Buffer.concat(chunks, size);
 }
 export async function createPnlServer({ dataDir = process.env.TIGER_PNL_DATA_DIR, token = process.env.TIGER_PNL_WRITE_TOKEN,
-  researchToken = process.env.TIGER_PNL_RESEARCH_WRITE_TOKEN, publicDir = resolve(HERE, 'public') } = {}) {
+  researchToken = process.env.TIGER_PNL_RESEARCH_WRITE_TOKEN, refreshOnPublication = false, publicDir = resolve(HERE, 'public') } = {}) {
   if (!validToken(token)) throw new Error('TIGER_PNL_WRITE_TOKEN must be a whitespace-free secret of 32-512 characters');
   if (researchToken !== undefined && (!validToken(researchToken) || researchToken === token)) {
     throw new Error('TIGER_PNL_RESEARCH_WRITE_TOKEN must be a distinct whitespace-free secret of 32-512 characters');
@@ -89,9 +90,11 @@ export async function createPnlServer({ dataDir = process.env.TIGER_PNL_DATA_DIR
   let decisionReports;
   let projected;
   let stockHistory;
+  let dailyStatus;
   try {
     researchLedger = await ResearchLedger.open(resolve(dataPath, 'research'));
     stockHistory = await openHistory(dataPath);
+    dailyStatus = await openDailyStatus(dataPath);
     decisionReports = await DecisionReports.open(resolve(dataPath, 'research', 'decision-reports'), researchLedger.entries);
   } catch (error) {
     await Promise.allSettled([researchLedger?.close(), ledger.close()]);
@@ -111,9 +114,16 @@ export async function createPnlServer({ dataDir = process.env.TIGER_PNL_DATA_DIR
         const failed = ledger.failed || researchLedger.failed;
         json(response, failed ? 503 : 200, { status: failed ? 'unavailable' : 'ok', records: ledger.entries.length, research: researchLedger.entries.length, ledger: 'verified' }); return;
       }
+      if (pathname === '/api/v1/research/daily-status') {
+        if (authorize(request, fullHash, researchHash) !== 'research') throw new PnlError(403, 'RESEARCH_SCOPE_REQUIRED', 'Research credential required');
+        if (request.method !== 'PUT') throw new PnlError(405, 'METHOD_NOT_ALLOWED', 'Method not allowed');
+        const result = await dailyStatus.put(await readJson(request));
+        json(response, 200, result); return;
+      }
       if (pathname === '/api/public/dashboard') {
         if (request.method !== 'GET') throw new PnlError(405, 'METHOD_NOT_ALLOWED', 'Method not allowed');
         const data = dashboard(ledger.entries, new Date().toISOString(), researchLedger.entries);
+        if (dailyStatus.latest) data.dailyResearchStatus = dailyStatus.latest;
         if (stockHistory.current.asOf) data.recommendationHistory = stockHistory.current;
         json(response, 200, data); return;
       }
@@ -125,9 +135,9 @@ export async function createPnlServer({ dataDir = process.env.TIGER_PNL_DATA_DIR
         }
         if (!report) throw new PnlError(404, 'DECISION_REPORT_NOT_FOUND', 'No complete report is available');
         const history = stockHistory.current;
-        if (history.asOf && (projected?.history !== history || projected?.report !== report)) {
+        if (projected?.history !== history || projected?.report !== report) {
           const { bytes } = await decisionReports.verified(report.entry);
-          projected = { ...renderDecisionReport(bytes, history, report.meta.marketDate), history, report };
+          projected = { ...renderDecisionReport(bytes, history, report.meta.marketDate, beijingReportDate(report.entry.record.asOf)), history, report };
         }
         const view = projected?.report === report ? projected : report;
         response.removeHeader('X-Frame-Options');
@@ -169,6 +179,10 @@ export async function createPnlServer({ dataDir = process.env.TIGER_PNL_DATA_DIR
         if (request.headers['idempotency-key'] && request.headers['idempotency-key'] !== record?.idempotencyKey) throw new PnlError(400, 'IDEMPOTENCY_KEY_MISMATCH', 'Header and body idempotency keys must match');
         const target = research ? researchLedger : ledger;
         const accepted = await target.append(record);
+        if (research && !accepted.replayed && refreshOnPublication) {
+          void stockHistory.refresh(researchLedger.entries.map(e => e.record)).catch(error =>
+            console.error(JSON.stringify({event: 'selection_refresh_failed', reason: error.name})));
+        }
         json(response, accepted.replayed ? 200 : 201, { receipt: accepted }); return;
       }
       if (pathname.startsWith('/api/v1/receipts/') || pathname.startsWith('/api/v1/research/receipts/')) {
@@ -213,7 +227,7 @@ export async function createPnlServer({ dataDir = process.env.TIGER_PNL_DATA_DIR
 async function main() {
   const port = Number(process.env.PORT ?? 4348);
   if (!Number.isInteger(port) || port < 1 || port > 65535) throw new Error('PORT is invalid');
-  const app = await createPnlServer();
+  const app = await createPnlServer({refreshOnPublication: true});
   try { await new Promise((accept, reject) => { app.server.once('error', reject); app.server.listen(port, '127.0.0.1', accept); }); }
   catch (error) { await app.close(); throw error; }
   console.log(JSON.stringify({ event: 'listening', host: '127.0.0.1', port, records: app.ledger.entries.length }));

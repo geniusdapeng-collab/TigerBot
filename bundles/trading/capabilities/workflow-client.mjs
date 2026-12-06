@@ -390,7 +390,12 @@ export async function invokeWorkflow(operation, input, options = {}, {
     : timeoutMs;
   const env = runtimeEnvironment(process.env,
     operation === "resume" || operation === "supplement" || operation === "run" && [REQUIRED_PROFILE, INTELLIGENCE_PROFILE].includes(input.profile));
-  if (tigerbotRun) env[TIGERBOT_NATIVE_PREPARATION_ENV] = tigerbotPreparation;
+  if (tigerbotRun) {
+    env[TIGERBOT_NATIVE_PREPARATION_ENV] = tigerbotPreparation;
+    for (const key of ["TIGERBOT_SPEND_DB", "TIGERBOT_SPEND_POLICY"]) {
+      if (process.env[key]) env[key] = process.env[key];
+    }
+  }
   const args = ["-B", "-m", "trading_system.agent_runner", "--mode", config.mode, "--state-root", config.stateRoot, operation];
   try {
     const output = await new Promise((resolveResult, rejectResult) => {

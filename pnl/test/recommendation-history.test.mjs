@@ -18,11 +18,22 @@ test('old selections gain actual closes when later records select a different sy
   const get = async s => { fetched.push(s); return catalog; };
   await refreshHistory(history, [original,next], get, new Date('2026-12-04T22:00:00Z'));
   const older = history.cohorts[dates[0]];
-  assert.deepEqual(Object.keys(older.stocks.PG), dates.slice(0,6));
+  assert.deepEqual(Object.keys(older.stocks.PG), dates.slice(0,6))
+  assert.deepEqual(Object.keys(history.series.PG), dates);
   assert.deepEqual(older.forward, dates.slice(0,6));
   assert.ok(fetched.includes('PG'));
   assert.equal(older.stocks.PG[dates[5]], 105);
   const saved = structuredClone(history);
   await refreshHistory(history, [original,next], get, new Date('2026-12-04T22:00:00Z'));
   assert.deepEqual(history,saved);
+});
+
+test('daily studies of the same close retain their own stock lists and gain subsequent quotes', async () => {
+  const history = {cohorts:{}};
+  const friday = dates[2];
+  const weekday = record(friday, ['PG']);
+  const weekend = {...record(friday, ['HD']),runId:'weekend'};
+  await refreshHistory(history, [weekday, weekend], async()=>catalog, new Date('2026-12-05T22:00:00Z'));
+  assert.deepEqual(history.cohorts[friday].selections, {[weekday.runId]: ['PG'],weekend:['HD']});
+  for (const symbol of ['PG','HD']) assert.equal(history.cohorts[friday].stocks[symbol][dates.at(-1)],106);
 });

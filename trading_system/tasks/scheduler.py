@@ -26,6 +26,12 @@ _CLAIM_CANDIDATE_BATCH = 128
 
 def _handler_error_code(error):
     """Keep only a closed, value-free validation code from handler failures."""
+    from ..redline.model_diagnostics import model_failure_diagnostic
+    diagnostic = model_failure_diagnostic(error) or {}
+    if diagnostic.get("code") == "HTTP_ERROR" and diagnostic.get("http_status") == 402:
+        return "MODEL_BALANCE_INSUFFICIENT"
+    if diagnostic.get("code") in {"MODEL_OUTPUT_TRUNCATED", "DAILY_SPEND_LIMIT", "SPEND_AUTHORIZATION_BLOCKED"}:
+        return diagnostic["code"]
     if isinstance(error, WorkUnitError):
         return error.code
     if isinstance(error, ValueError):
@@ -67,6 +73,7 @@ class Coordinator:
         self._executor = ThreadPoolExecutor(max_workers=max_workers, thread_name_prefix="tiger-unit")
         self._futures = {}
         self._clients, self._client_lock = [], Lock()
+        self._balance_exhausted = Event()
         self._stop_observing = Event()
         self._handlers, self._validators = {}, {}
         self._summary_cache, self._summary_at = None, 0.0
@@ -150,6 +157,8 @@ class Coordinator:
                     context.publish_result(value, validator=validator)
             except BaseException as error:
                 code = _handler_error_code(error)
+                if code in {"MODEL_BALANCE_INSUFFICIENT", "DAILY_SPEND_LIMIT", "SPEND_AUTHORIZATION_BLOCKED"}:
+                    self._balance_exhausted.set()
                 try:
                     self.store.fail(lease, code, retryable=code in {
                         "STORE_BUSY", "RESOURCE_COST_INVALID",
@@ -239,7 +248,7 @@ class Coordinator:
             self._refresh_unit(unit_id)
         if self._stop_observing.is_set():
             return self._status()
-        while len(self._futures) < self.max_workers:
+        while len(self._futures) < self.max_workers and not self._balance_exhausted.is_set():
             lease, cost = self._next_lease()
             if lease is None:
                 break

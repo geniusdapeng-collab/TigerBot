@@ -333,3 +333,22 @@ test('decision projection rejects active content inside the embedded body and va
   assert.throws(() => validateResearch(v3Fixture({ reportSha256: '0'.repeat(64) })), { status: 422 });
   assert.throws(() => validateResearch({ ...modelResearchFixture(), reportSha256: 'a'.repeat(64) }), { status: 422 });
 });
+
+test('failed daily study is visible independently of the research ledger and survives restart', async t => {
+  const dir = await directory(t);
+  const site = await dir.start(RESEARCH_TOKEN);
+  const put = (value, token) => fetch(site.baseUrl + '/api/v1/research/daily-status', {
+    method:'PUT', headers:{Authorization:'Bearer ' + token,'Content-Type':'application/json'}, body:JSON.stringify(value)});
+  const notice = {reportDate:'2026-12-05',code:'MODEL_OUTPUT_TRUNCATED'};
+  assert.equal((await put(notice,'wrong')).status,401);
+  assert.equal((await put(notice,FULL_TOKEN)).status,403);
+  assert.equal((await put({...notice,reportDate:'2026-02-30'},RESEARCH_TOKEN)).status,422);
+  assert.equal((await put({...notice,message:'private'},RESEARCH_TOKEN)).status,422);
+  assert.deepEqual(await (await put(notice,RESEARCH_TOKEN)).json(),notice);
+  assert.deepEqual(await (await put({...notice,reportDate:'2026-12-04'},RESEARCH_TOKEN)).json(),notice);
+  await site.app.close();
+  const reopened = await dir.start(RESEARCH_TOKEN);
+  const data = await (await reopened.get('/api/public/dashboard')).json();
+  assert.deepEqual(data.dailyResearchStatus,notice);
+  assert.equal(data.research.latest,null);
+});
