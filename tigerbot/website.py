@@ -10,6 +10,8 @@ import subprocess
 
 from trading_system.agent_evidence import digest, json_bytes, read_bytes, strict_json
 
+from trading_system.market_close import completed_session
+
 from . import ARTIFACT_BYTES, SESSION_SCHEMA
 
 SITE = "https://tigerpnl.com"
@@ -149,7 +151,10 @@ def _record(root, item):
     if not _same_json_value(summary, item["summary"]):
         raise ValueError("Session summary differs from the verified receipt")
     disclosures = summary["disclosures"]
-    if (summary["as_of"]["benchmark_last_bar"] != session
+    close_date = item.get("market_close_date", session)
+    if "market_close_date" in item and completed_session(datetime.fromisoformat(item["due_at"])).date().isoformat() != close_date:
+        raise ValueError("Cash session disagrees with the scheduled run")
+    if (summary["as_of"]["benchmark_last_bar"] != close_date
             or disclosures["synthetic"] is not False or disclosures["execution_mode"] != "paper"
             or disclosures["model_mode"] != "enabled" or disclosures["model_required"] is not True):
         raise ValueError("Verified session is outside the public research contract")
@@ -166,7 +171,7 @@ def _record(root, item):
         for row in instructions
     ]
     record = {"schemaVersion": 3, "idempotencyKey": f"tigerbot-us-public-research-{session}",
-              "asOf": as_of, "runId": run_id, "receiptHash": receipt_hash, "dataAsOf": session,
+              "asOf": as_of, "runId": run_id, "receiptHash": receipt_hash, "dataAsOf": close_date,
               "executionMode": "paper", "modelMode": "enabled", "status": "completed",
               "universeSize": disclosures["scan_stats"]["universe_size"],
               "summary": summary["action_summary"], "decisions": decisions,

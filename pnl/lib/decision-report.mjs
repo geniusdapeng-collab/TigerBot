@@ -85,7 +85,7 @@ for (const heading of document.querySelectorAll('#tab-daily h3, #tab-daily td b'
 }
 for (const card of document.querySelectorAll('#selection-opinions article')) {
   const symbol = card.querySelector('h3')?.textContent.split(' · ')[0]?.trim();
-  if (!card.querySelector('svg') && dailyHistory?.cohorts?.[dailySession]?.stocks[symbol]) {
+  if (dailyHistory?.cohorts?.[dailySession]?.stocks[symbol]) {
     card.append(window.tigerStockChart(dailyHistory, dailySession, symbol, false));
   }
 }
@@ -173,10 +173,11 @@ function reportEventHashes(markup) {
   return [...hashes].sort();
 }
 
-export function renderDecisionReport(bytes, history = null, day = null) {
+export function renderDecisionReport(bytes, history = null, day = null, reportDate = null) {
   const sessions = history && day ? Object.fromEntries(Object.entries(history.cohorts)
     .filter(([key]) => key <= day).sort(([a], [b]) => b.localeCompare(a)).slice(0, 6)) : {};
-  const historyJson = JSON.stringify({ cohorts: sessions }).replaceAll('<', '\\u003c');
+  const series = Object.fromEntries(Object.keys(sessions[day]?.stocks ?? {}).map(symbol => [symbol, history.series?.[symbol] ?? {}]));
+  const historyJson = JSON.stringify({ cohorts: sessions, series, asOf: history?.asOf ?? null }).replaceAll('<', '\\u003c');
   const projection = labelScript + chartScript + '\nconst dailyHistory=' + historyJson
     + ';const dailySession=' + JSON.stringify(day) + ';\n' + SCRIPT;
   let raw;
@@ -200,7 +201,8 @@ export function renderDecisionReport(bytes, history = null, day = null) {
   const body = Buffer.from('<!doctype html><html lang="zh-CN"><head><meta charset="utf-8">'
     + '<meta name="viewport" content="width=device-width,initial-scale=1"><title>Tiger 决策日报</title>'
     + '<style>' + styles + '</style><style>' + CSS + '</style></head>'
-    + '<body><main class="wrap">' + section + '</main><script>' + projection + '</script></body></html>');
+     + '<body><main class="wrap">' + (reportDate && /^\d{4}-\d{2}-\d{2}$/.test(reportDate) && /^\d{4}-\d{2}-\d{2}$/.test(day)
+      ? '<p>报告日期（北京） ' + reportDate + ' · 行情收盘日（纽约） ' + day + '</p>' : '') + section + '</main><script>' + projection + '</script></body></html>');
   return { body, policy };
 }
 

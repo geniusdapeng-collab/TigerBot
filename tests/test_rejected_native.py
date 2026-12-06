@@ -130,3 +130,19 @@ def test_rejected_response_identity_cannot_persist_encoded_credentials(observed,
     assert attempt['response'] is None and 'rejected_native' not in attempt
     serialized = '\n'.join(p.read_text() for p in (observed.store.root / 'evidence').glob('*.json'))
     assert KEY not in serialized and value not in serialized
+
+
+def test_one_document_retry_recovers_truncation_and_preserves_both_observations(observed, monkeypatch):
+    from trading_system.llm.rejected_native import DOCUMENT_CONTRACT
+    observed.rejected_native_contract = DOCUMENT_CONTRACT
+    first = native('{"score":', 'document-truncated')
+    first['choices'][0]['finish_reason'] = 'length'
+    good = native('{"score":7,"reason":"ok"}', 'document-recovered')
+    replies = iter([first, good])
+    sent = []
+    monkeypatch.setattr(requests, 'post', lambda *a, **k: sent.append(k['data']) or Response(next(replies)))
+    with observed.step('clean.llm_semantic', {'fixture':'bounded document recovery'}) as scope:
+        result = invoke(observed)
+        scope.output(result)
+    assert result == {'score':7,'reason':'ok'}
+    assert len(sent) == 2 and sent[0] == sent[1]

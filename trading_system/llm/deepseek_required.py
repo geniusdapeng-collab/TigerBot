@@ -594,6 +594,8 @@ class DeepSeekRequiredClient:
                 remaining = max(0.001, deadline - time.monotonic()) if tool_limits is not None else None
                 if tool_limits is not None:
                     meter["request_count"] += 1
+                from .daily_spend import reserve, settle
+                ticket = reserve(path, request)
                 dispatch = getattr(self.execution, "model_transport_dispatch", None) if chat else None
                 if dispatch is not None:
                     if not callable(dispatch):
@@ -691,6 +693,7 @@ class DeepSeekRequiredClient:
             obj = _json_loads(raw)
             if not isinstance(obj, dict):
                 _fail("RESPONSE_NOT_OBJECT")
+            settle(ticket, obj, chat=chat)
             return obj, hashlib.sha256(raw).hexdigest()
         except LLMUnavailable:
             raise
@@ -1007,8 +1010,8 @@ class DeepSeekRequiredClient:
             "tokenizer_sha256": TOKENIZER_SHA256}
         rejected_contract = getattr(self.execution, "rejected_native_contract", None)
         if rejected_contract is not None:
-            from .rejected_native import CONTRACT as REJECTED_NATIVE_CONTRACT
-            if rejected_contract != REJECTED_NATIVE_CONTRACT:
+            from .rejected_native import CONTRACTS as REJECTED_NATIVE_CONTRACTS
+            if rejected_contract not in REJECTED_NATIVE_CONTRACTS:
                 _fail("TRUSTED_CONFIGURATION_MISMATCH")
             inputs["rejected_native_contract"] = rejected_contract
         observation = {"schema": contract, "call_id": call_id, "request_sha256": inputs["request_sha256"],
@@ -1101,7 +1104,13 @@ class DeepSeekRequiredClient:
                         rejected = capture(native, inputs, ordinal=ordinal, body_hash=body_hash,
                             code=error.diagnostic["code"], secret=self._api_key,
                             sanitize_identifier=self._safe_native_content)
-                        _, entry = record(ordinal, error=error, rejected_native=rejected)
+                        if rejected is not None:
+                            self._observed_response_ids.add(rejected["response_id"])
+                        attempt, entry = record(ordinal, error=error, rejected_native=rejected)
+                        if (rejected is not None and ordinal == 1
+                                and replay_attempt(attempt, inputs)["retry_eligible"]
+                                and self.execution.claim_model_format_retry()):
+                            continue
                         raise self._observation_failure(entry["diagnostic"], observation) from None
                     attempt, entry = record(ordinal, native=native, body_hash=body_hash)
                 else:

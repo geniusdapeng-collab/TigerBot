@@ -486,6 +486,15 @@ def run_environment(work: Path, *, model_required: bool = False) -> dict[str, st
                 "TIGER_INTEL_FRED_API_KEY", "TIGER_INTEL_SEC_USER_AGENT"):
         if model_required and key in os.environ:
             env[key] = os.environ[key]
+    if model_required and (work.parent / "scheduled-spend.json").exists():
+        scheduled = read_json(work.parent, "scheduled-spend.json")
+        for field, key in (("ledger", "TIGERBOT_SPEND_DB"), ("policy", "TIGERBOT_SPEND_POLICY")):
+            value = scheduled[field]
+            if not isinstance(value, str) or not Path(value).is_absolute():
+                raise ValueError("Invalid scheduled spend configuration")
+            env[key] = value
+        for key in ("TIGER_INTEL_BRAVE_API_KEY", "TIGER_INTEL_TAVILY_API_KEY", "TIGER_INTEL_EXA_API_KEY"):
+            env.pop(key, None)
     for key in ("HTTP_PROXY", "HTTPS_PROXY", "ALL_PROXY"):
         value = os.environ.get(key) or os.environ.get(key.lower())
         if value:

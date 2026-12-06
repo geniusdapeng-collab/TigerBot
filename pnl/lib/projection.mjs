@@ -9,6 +9,10 @@ export function publicRecord(entry) {
     decisions: r.decisions.map(d => ({ id: d.id, symbol: d.symbol, action: d.action, targetWeight: d.targetWeight, thesis: d.thesis, decidedAt: d.decidedAt, runId: d.runId })),
   };
 }
+export function beijingReportDate(asOf) {
+  return new Intl.DateTimeFormat('en-CA', {timeZone: 'Asia/Shanghai', year: 'numeric', month: '2-digit', day: '2-digit'}).format(new Date(asOf));
+}
+
 export function publicResearch(entry) {
   const r = entry.record;
   const output = { schemaVersion: r.schemaVersion, sequence: entry.sequence, hash: entry.hash, asOf: r.asOf, runId: r.runId, receiptHash: r.receiptHash, dataAsOf: r.dataAsOf, executionMode: r.executionMode, modelMode: r.modelMode, status: r.status, universeSize: r.universeSize, summary: r.summary, decisions: r.decisions.map(d => ({ id: d.id, symbol: d.symbol, action: d.action, targetWeight: d.targetWeight, thesis: d.thesis, decidedAt: d.decidedAt, runId: d.runId })) };

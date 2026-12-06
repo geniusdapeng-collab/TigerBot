@@ -120,10 +120,10 @@ class UnitExecutionContext(ExecutionContext):
                 raise WorkUnitError("CHILD_CONTRACT_INVALID", "Parent native accounting policies disagree")
             rejected_contract = declared
         if rejected_contract is not None:
-            from ..llm.rejected_native import CONTRACT as REJECTED_NATIVE_CONTRACT
-            if rejected_contract != REJECTED_NATIVE_CONTRACT:
+            from ..llm.rejected_native import CONTRACTS as REJECTED_NATIVE_CONTRACTS
+            if rejected_contract not in REJECTED_NATIVE_CONTRACTS:
                 raise WorkUnitError("CHILD_CONTRACT_INVALID", "Unknown native accounting contract")
-            self.rejected_native_contract = REJECTED_NATIVE_CONTRACT
+            self.rejected_native_contract = rejected_contract
         self.work_store, self.lease, self.child_root = work_store, lease, root
         self._task_attempt = None
         self._task_request = None

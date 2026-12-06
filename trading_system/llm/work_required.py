@@ -495,6 +495,10 @@ def _run(llm, handlers, *, workers, resource_cost, unit_ids):
     if status["cancel_requested"]:
         raise WorkUnitError("TASK_CANCELLED", "Research scheduling was explicitly cancelled")
     if status["scope_state"] != "completed":
+        failures = {unit.get("error_code") for unit in status["units"] if unit["state"] == "failed"}
+        for code in ("MODEL_BALANCE_INSUFFICIENT", "DAILY_SPEND_LIMIT", "SPEND_AUTHORIZATION_BLOCKED", "MODEL_OUTPUT_TRUNCATED"):
+            if code in failures:
+                raise WorkUnitError(code, "Document research stopped; see the original work ledger")
         raise WorkUnitError("RESEARCH_UNITS_INCOMPLETE", "Research units are incomplete; inspect original ledger")
 
 

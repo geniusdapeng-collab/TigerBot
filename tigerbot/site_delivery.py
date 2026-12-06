@@ -1,5 +1,5 @@
 """Keep website delivery state separate from the original paper study."""
-from datetime import date, timedelta
+from datetime import date, datetime, timedelta
 import fcntl
 import logging
 import os
@@ -7,11 +7,41 @@ from pathlib import Path
 
 from trading_system.agent_evidence import EvidenceInvalid, atomic_json, checked_root, read_json, safe_path
 
-from .scheduler import NEW_YORK, read_session, utc_now
-from .website import publish_session
+from .scheduler import BEIJING, NEW_YORK, read_session, utc_now
+from .website import publish_session, _call, _request
+from trading_system.agent_evidence import json_bytes
 
 LOGGER = logging.getLogger(__name__)
 SCHEMA = "tigerbot.website-delivery/v1"
+
+
+def publish_daily_status(root, token, *, clock=utc_now, transport=_request):
+    """Send only today's terminal notice. Successful research uses the verified ledger."""
+    now = clock()
+    session_day = (now.astimezone(BEIJING).date() - timedelta(days=1)).isoformat()
+    path = safe_path(root, f"sessions/{session_day}.json", must_exist=False)
+    if not path.is_file():
+        return
+    item = read_session(root, path)
+    if item["status"] not in {"failed", "missed", "cancelled"}:
+        return
+    day = datetime.fromisoformat(item["due_at"]).astimezone(BEIJING).date().isoformat()
+    if day != now.astimezone(BEIJING).date().isoformat():
+        return
+    code = (item["error"] or {}).get("code")
+    if code not in {"MODEL_BALANCE_INSUFFICIENT", "DAILY_SPEND_LIMIT", "SPEND_AUTHORIZATION_BLOCKED", "MODEL_OUTPUT_TRUNCATED"}:
+        code = {"failed": "RESEARCH_INCOMPLETE", "missed": "WINDOW_MISSED",
+                "cancelled": "CANCELLED"}[item["status"]]
+    notice = {"reportDate": day, "code": code}
+    saved = safe_path(root, f"website/status/{day}.json", must_exist=False)
+    if saved.exists() and read_json(root, f"website/status/{day}.json") == notice:
+        return
+    status, ack = _call(transport, "PUT", "/api/v1/research/daily-status",
+                        {"Authorization": f"Bearer {token}", "Content-Type": "application/json"}, json_bytes(notice))
+    if status != 200 or ack != notice:
+        return {"status": "needs_reconcile", "code": "DAILY_STATUS_UNACKNOWLEDGED"}
+    atomic_json(root, f"website/status/{day}.json", notice)
+    return {"status": "daily_failure_visible", **notice}
 
 
 def publish_next(root: Path, token: str, *, clock=utc_now, publisher=publish_session):

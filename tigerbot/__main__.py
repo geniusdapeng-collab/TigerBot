@@ -31,8 +31,13 @@ def main():
                   os.environ.get("TIGERBOT_WEB_USER", ""), os.environ.get("TIGERBOT_WEB_PASSWORD", ""))
             return 0
         if args.command == "publish":
-            from .site_delivery import publish_next
-            outcome = publish_next(root, os.environ.get("TIGER_PNL_RESEARCH_WRITE_TOKEN", ""))
+            from .site_delivery import publish_next, publish_daily_status
+            token = os.environ.get("TIGER_PNL_RESEARCH_WRITE_TOKEN", "")
+            outcome = publish_next(root, token)
+            if token:
+                notice = publish_daily_status(root, token)
+                if notice:
+                    print(json.dumps(notice, ensure_ascii=False), flush=True)
             print(json.dumps(outcome, ensure_ascii=False), flush=True)
             return 2 if outcome["status"] == "blocked" else 0
         native = Native(root)

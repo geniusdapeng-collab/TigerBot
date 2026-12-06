@@ -919,12 +919,12 @@ def test_source_operational_counter_is_bound_to_closed_start_finish_receipts(mut
 
 
 @pytest.mark.parametrize("kind,code", [("length", "MODEL_OUTPUT_TRUNCATED"), ("choices", "INVALID_CHOICES")])
-def test_explicit_rejected_native_keeps_known_usage_without_success_or_format_retry(observed, monkeypatch, kind, code):
+def test_explicit_rejected_native_keeps_known_usage_with_bounded_document_retry(observed, monkeypatch, kind, code):
     admission, policy, acquisition, client = prepare_proof_context(observed)
     sent = []
     def post(url, **kwargs):
         sent.append(kwargs["data"])
-        value = native("{truncated assistant content", "known-rejected-" + kind)
+        value = native("{truncated assistant content", "known-rejected-" + kind + str(len(sent)))
         if kind == "length":
             value["choices"][0]["finish_reason"] = "length"
         else:
@@ -938,11 +938,12 @@ def test_explicit_rejected_native_keeps_known_usage_without_success_or_format_re
             clean_round(client, [raw()], acquisition=acquisition)
     replay = FixtureReplay(observed, admission, policy)
     result = partial_work_accounting(replay)
-    assert len(sent) == 1 and result["known_usage"]["total_tokens"] == 50
+    expected_calls = 2 if kind == "length" else 1
+    assert len(sent) == expected_calls and result["known_usage"]["total_tokens"] == 50 * expected_calls
     assert result["unknown_attempts"] == 0 and not result["unknown_reservations"]
-    assert result["format_reanswers"] == 0 and result["semantics_state"] == "unverified"
-    row = result["attempts"][0]
-    assert row["provider_response_id"] == "known-rejected-" + kind
+    assert result["format_reanswers"] == expected_calls - 1 and result["semantics_state"] == "unverified"
+    row = next(r for r in result["attempts"] if r["provider_response_id"].endswith("1"))
+    assert row["provider_response_id"] == "known-rejected-" + kind + "1"
     assert row["native_observations"][0]["diagnostic"]["code"] == code
     store = observed.research_work_store
     native_value = store.read_attempt_response(row["attempt_id"])

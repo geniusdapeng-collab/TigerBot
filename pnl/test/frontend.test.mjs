@@ -583,7 +583,7 @@ test('legacy hero separates market, research, and account dates while retaining 
   assert.equal(view.byId('hero-account-time').textContent, accountClock);
   assert.notEqual(view.byId('hero-research-time').textContent, accountClock);
   assert.equal(view.byId('hero-market-date').textContent, input.dataAsOf);
-  assert.equal(view.byId('hero-edition-date').textContent, `美股 · ${input.dataAsOf}`);
+  assert.equal(view.byId('hero-edition-date').textContent, `报告日期（北京） 2026-01-05 · 美股收盘 ${input.dataAsOf}`);
   assert.equal(view.byId('hero-edition-date').hidden, false);
   assert.equal(view.byId('hero-research-count').textContent, '1 份');
   assert.equal(view.byId('legacy-run-id').textContent, `任务 ${input.runId}`);

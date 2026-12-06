@@ -75,8 +75,8 @@ def at(minutes):
 
 @pytest.mark.parametrize(("date_time", "session"), [
     (datetime(2026, 11, 28, 7), SESSION),  # shortened Black Friday session
-    (datetime(2026, 11, 27, 7), None),  # Thanksgiving closure
-    (datetime(2026, 11, 30, 7), None),  # Beijing Monday
+    (datetime(2026, 11, 27, 7), "2026-11-26"),  # Thanksgiving closure
+    (datetime(2026, 11, 30, 7), "2026-11-29"),  # Beijing Monday
     (datetime(2026, 12, 1, 7), "2026-11-30"),
     (datetime(2026, 7, 15, 7), "2026-07-14"),  # Eastern daylight time
 ])
@@ -258,3 +258,15 @@ def test_cli_doctor_uses_actual_tiger_without_a_key(tmp_path, monkeypatch):
     assert report["native_ready"] is True and report["model_key_configured"] is False
     assert report["business_deadline_seconds"] == 5400
     assert not (tmp_path / "state").exists()
+
+
+def test_weekend_research_uses_daily_identity_and_last_cash_close(tmp_path):
+    fixture = NativeFixture(tmp_path)
+    for day, expected in [(5, '2026-12-04'), (6, '2026-12-05'), (7, '2026-12-06')]:
+        now = datetime(2026, 12, day, 7, tzinfo=BEIJING)
+        result = tick(tmp_path, fixture, clock=lambda: now)
+        assert result['report_date'] == now.date().isoformat()
+        assert result['market_close_date'] == '2026-12-04'
+        assert result['session'] == expected
+        assert result['status'] == 'running'
+    assert len({payload['idempotency_key'] for op,payload in fixture.calls if op == 'run'}) == 3

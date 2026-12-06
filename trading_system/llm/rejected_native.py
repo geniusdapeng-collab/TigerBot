@@ -12,6 +12,8 @@ import hashlib
 import re
 
 CONTRACT = "tiger.rejected-native/v1"
+DOCUMENT_CONTRACT = "tiger.rejected-native/document-retry-v2"
+CONTRACTS = (CONTRACT, DOCUMENT_CONTRACT)
 _FINISH = {"stop", "length", "tool_calls", "content_filter", "insufficient_system_resource"}
 _CODES = {"MODEL_OUTPUT_TRUNCATED", "INCOMPLETE_MODEL_RESPONSE", "INVALID_CHOICES"}
 
@@ -33,7 +35,7 @@ def capture(native, inputs, *, ordinal, body_hash, code, secret, sanitize_identi
     from .deepseek_required import DeepSeekRequiredClient, MODEL
     from .json_observation import digest
     from ..redline.model_diagnostics import RequiredModelUnavailable
-    if inputs.get("rejected_native_contract") != CONTRACT or code not in _CODES or not isinstance(native, dict):
+    if inputs.get("rejected_native_contract") not in CONTRACTS or code not in _CODES or not isinstance(native, dict):
         return None
     try:
         if native.get("model") != MODEL or native.get("object") != "chat.completion":
@@ -57,7 +59,7 @@ def capture(native, inputs, *, ordinal, body_hash, code, secret, sanitize_identi
     finish = choice.get("finish_reason") if choice is not None else None
     content = message.get("content") if isinstance(message, dict) else None
     role = message.get("role") if isinstance(message, dict) else None
-    value = {"schema": CONTRACT, "call_id": inputs["call_id"], "ordinal": ordinal,
+    value = {"schema": inputs["rejected_native_contract"], "call_id": inputs["call_id"], "ordinal": ordinal,
         "request_sha256": inputs["request_sha256"], "transport_response_sha256": body_hash,
         "provider": "deepseek", "response_id": response_id, "model": MODEL,
         "object": "chat.completion", "usage": usage,
@@ -85,8 +87,8 @@ def validate(value, inputs, *, ordinal, transport_hash):
         "response_id", "model", "object", "usage", "choice_count", "choice_mapping", "index_state",
         "finish_reason", "finish_reason_sha256", "message_mapping", "role_state", "tool_calls_present",
         "function_call_present", "content_sha256", "content_bytes", "observation_sha256"}
-    if (inputs.get("rejected_native_contract") != CONTRACT or type(value) is not dict or set(value) != fields
-            or value["schema"] != CONTRACT or value["call_id"] != inputs["call_id"]
+    if (inputs.get("rejected_native_contract") not in CONTRACTS or type(value) is not dict or set(value) != fields
+            or value["schema"] != inputs["rejected_native_contract"] or value["call_id"] != inputs["call_id"]
             or type(value["ordinal"]) is not int or value["ordinal"] != ordinal
             or value["request_sha256"] != inputs["request_sha256"]
             or value["transport_response_sha256"] != transport_hash
@@ -123,8 +125,13 @@ def replay(value, inputs, *, ordinal, transport):
     value = validate(value, inputs, ordinal=ordinal, transport_hash=transport["body_sha256"])
     if transport["http_status"] != 200 or transport["body_complete"] is not True:
         raise ValueError("REJECTED_NATIVE_ENVELOPE_INCOMPLETE")
+    retry = (inputs["rejected_native_contract"] == DOCUMENT_CONTRACT
+             and inputs.get("stage") == "clean.llm_semantic" and ordinal == 1
+             and _code(value) == "MODEL_OUTPUT_TRUNCATED" and value["index_state"] == "zero"
+             and value["role_state"] == "assistant" and not value["tool_calls_present"]
+             and not value["function_call_present"])
     return {"parsed": None, "diagnostic": staged_diagnostic(RequiredModelUnavailable(_code(value)), "http_envelope", transport),
-            "usage": value["usage"], "retry_eligible": False}
+            "usage": value["usage"], "retry_eligible": retry}
 
 
 def response_identity(attempt):

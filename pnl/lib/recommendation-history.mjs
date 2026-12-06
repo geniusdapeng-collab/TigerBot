@@ -43,9 +43,12 @@ export function recordSelections(history, records) {
   for (const record of records) {
     const day = record.dataAsOf;
     if (![2, 3].includes(record.schemaVersion) || record.status !== 'completed' || !calendarDay.test(day)
-        || history.cohorts[day] || !Array.isArray(record.executionDecisions)) continue;
+        || !Array.isArray(record.executionDecisions)) continue;
     const symbols = record.executionDecisions.map(d => d.symbol).filter(symbol => ticker.test(symbol));
-    history.cohorts[day] = { runId: record.runId, stocks: Object.fromEntries(symbols.map(s => [s, {}])) };
+    const group = history.cohorts[day] ??= { runId: record.runId, stocks: {} };
+    group.selections ??= {};
+    group.selections[record.runId] = symbols;
+    for (const symbol of symbols) group.stocks[symbol] ??= {};
   }
 }
 
@@ -55,19 +58,26 @@ export async function refreshHistory(history, records, getBars = loadBars, now =
   const end = cutoff(now);
   const sessions = Object.keys(await getBars('SPY')).filter(d => d <= end).sort();
   if (!sessions.length) throw new Error('No completed benchmark sessions');
+  if (history.asOf && history.asOf > sessions.at(-1)) throw new Error('Benchmark data regressed');
   history.asOf = sessions.at(-1);
+  const series = history.series ??= {};
   const wanted = new Map();
   for (const [day, cohort] of Object.entries(history.cohorts)) {
-    if (!sessions.includes(day)) continue;
-    const forward = sessions.filter(d => d >= day).slice(0, 6);
+    const following = sessions.filter(d => d >= day);
+    const forward = [...new Set([...(cohort.forward || []), ...following])].sort().slice(0, 6);
     const backward = sessions.filter(d => d <= day).slice(-6);
     cohort.forward = forward;
-    cohort.backward = backward;
+    cohort.backward = [...new Set([...(cohort.backward || []), ...backward])].sort().slice(-6);
     for (const [symbol, observed] of Object.entries(cohort.stocks)) {
-      const needed = [...new Set([...forward, ...backward])].filter(d => !Object.hasOwn(observed, d));
-      if (!needed.length) continue;
-      if (!wanted.has(symbol)) wanted.set(symbol, []);
-      wanted.get(symbol).push({ observed, needed });
+      const prices = series[symbol] ??= {};
+      const chartDays = [...new Set([...cohort.backward, ...cohort.forward])];
+      const missing = following.some(d => !Object.hasOwn(prices, d))
+        || chartDays.some(d => !Object.hasOwn(observed, d));
+      if (!missing) continue;
+      if (!wanted.has(symbol)) wanted.set(symbol, {start: day, charts: []});
+      const target = wanted.get(symbol);
+      if (day < target.start) target.start = day;
+      target.charts.push({observed, chartDays});
     }
   }
   const pending = [...wanted.entries()];
@@ -76,9 +86,14 @@ export async function refreshHistory(history, records, getBars = loadBars, now =
       const [symbol, groups] = pending.shift();
       try {
         const bars = await getBars(symbol);
-        for (const { needed, observed } of groups) {
-          // Refresh the entire observed segment on the same adjustment basis when extending it.
-          for (const day of new Set([...Object.keys(observed), ...needed])) if (Number.isFinite(bars[day]) && bars[day] > 0) observed[day] = bars[day];
+        const prices = series[symbol];
+        for (const day of sessions) {
+          if ((day >= groups.start || Object.hasOwn(prices, day)) && Number.isFinite(bars[day]) && bars[day] > 0) {
+            prices[day] = bars[day];
+          }
+        }
+        for (const {observed, chartDays} of groups.charts) {
+          for (const day of chartDays) if (Number.isFinite(bars[day]) && bars[day] > 0) observed[day] = bars[day];
         }
       } catch (error) {
         console.warn(JSON.stringify({ event: 'selection_quotes_pending', symbol, reason: error.name }));
@@ -96,17 +111,23 @@ export async function openHistory(dataDir) {
     if (current.version !== 1 || !current.cohorts) throw new Error('Invalid recommendation history');
   } catch (error) { if (error.code !== 'ENOENT') throw error; }
   let pending = null;
+  let queued = null;
   return {
     get current() { return current; },
     refresh(records) {
+      queued = records;
       if (pending) return pending;
       pending = (async () => {
-        const updated = structuredClone(current);
-        await refreshHistory(updated, records);
-        const temporary = path + '.' + randomUUID() + '.tmp';
-        await writeFile(temporary, JSON.stringify(updated), { mode: 0o600, flag: 'wx' });
-        await rename(temporary, path);
-        current = updated;
+        do {
+          const snapshot = queued;
+          queued = null;
+          const updated = structuredClone(current);
+          await refreshHistory(updated, snapshot);
+          const temporary = path + '.' + randomUUID() + '.tmp';
+          await writeFile(temporary, JSON.stringify(updated), { mode: 0o600, flag: 'wx' });
+          await rename(temporary, path);
+          current = updated;
+        } while (queued);
       })().finally(() => { pending = null; });
       return pending;
     },

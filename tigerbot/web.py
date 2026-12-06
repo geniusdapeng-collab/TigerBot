@@ -41,7 +41,7 @@ ARTIFACTS = {
 }
 SUMMARY_KEYS = ("action", "action_summary", "market_view", "picks", "positions", "pending",
                 "cash_usd", "equity_usd", "as_of", "model")
-JOB_KEYS = ("schema_version", "session", "status", "updated_at", "due_at", "deadline_at", "run_id",
+JOB_KEYS = ("schema_version", "session", "report_date", "market_close_date", "status", "updated_at", "due_at", "deadline_at", "run_id",
             "error", "delivered_before_deadline", "notification")
 LOGGER = logging.getLogger(__name__)
 
@@ -208,12 +208,12 @@ def _display(value, default="—") -> str:
     return escape(str(value)) if value != "" else default
 
 
-def _local_time(value) -> str:
+def _local_time(value, fmt="%m-%d %H:%M") -> str:
     if isinstance(value, str):
         try:
             moment = datetime.fromisoformat(value)
             if moment.tzinfo is not None:
-                return moment.astimezone(BEIJING).strftime("%m-%d %H:%M")
+                return moment.astimezone(BEIJING).strftime(fmt)
         except (ValueError, OverflowError):
             return "—"
     return "—"
@@ -245,7 +245,7 @@ def _current(job: dict | None) -> str:
     run_id = _display(job.get("run_id"))
     return f'''<section class="card" aria-labelledby="current">
       <div class="section-title"><h2 id="current">所选运行</h2>{_badge(status)}</div>
-      <p class="detail">交易日（纽约） <time datetime="{job['session']}">{job['session']}</time></p>
+      <p class="detail">报告日期（北京） {_display(job.get('report_date') or _local_time(job.get('due_at'), '%Y-%m-%d'))} · 行情收盘日（纽约） {_display(job.get('market_close_date') or job['session'])}</p>
       <dl class="metrics" aria-label="北京时间"><div><dt>计划开始</dt><dd>{_local_time(job.get('due_at'))}</dd></div>
       <div><dt>交付截止</dt><dd>{_local_time(job.get('deadline_at'))}</dd></div>
       <div><dt>最近更新</dt><dd>{_local_time(job.get('updated_at'))}</dd></div></dl>

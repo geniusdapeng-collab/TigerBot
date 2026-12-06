@@ -12,6 +12,7 @@
   const ACTION_NAMES = { buy: "买入指令", sell: "卖出指令", hold: "继续持有", watch: "暂不买入" };
   const PAPER_ACTION_NAMES = { buy: "纸面买入计划", watch: "纸面观察" };
   const REQUIRED_MODEL_STAGES = ["clean.llm_semantic", "tech.sentiment", "tech.risk", "sector.narrative", "decision.debate"];
+  const beijingDate = value => new Intl.DateTimeFormat('en-CA', {timeZone: 'Asia/Shanghai', year: 'numeric', month: '2-digit', day: '2-digit'}).format(new Date(value));
   const DECISION_REPORT_URL = "/api/public/decision-report";
   const DECISION_REPORT_FRAME_TIMEOUT_MS = 15000;
   let dashboard = null;
@@ -332,6 +333,16 @@
     const research = data.research?.latest;
     const stamp = byId("research-stamp");
     const qualified = modelQualified(research) && structuredDecisionsValid(research);
+    const notice = data.dailyResearchStatus;
+    const warning = byId("daily-run-notice");
+    const lastReportDate = data.research?.latest && beijingDate(data.research.latest.asOf);
+    const reasons = {DAILY_SPEND_LIMIT: "当日剩余预算不足", SPEND_AUTHORIZATION_BLOCKED: "费用授权或费率待核验",
+      MODEL_BALANCE_INSUFFICIENT: "模型服务余额不足", MODEL_OUTPUT_TRUNCATED: "文档提取输出被截断",
+      RESEARCH_INCOMPLETE: "研究未通过完整性核验", WINDOW_MISSED: "已错过研究窗口", CANCELLED: "研究已取消"};
+    const visible = notice && calendarDate(notice.reportDate) && reasons[notice.code]
+      && (!lastReportDate || notice.reportDate > lastReportDate);
+    warning.hidden = !visible;
+    warning.textContent = visible ? notice.reportDate + " 晨报未生成 · " + reasons[notice.code] : "";
     renderHistoricalResearch(data);
     renderDesk(data, qualified ? research : null);
     if (!qualified) {
@@ -505,8 +516,8 @@
       entry.append(element("p", "historical-summary", typeof record.summary === "string" ? record.summary : "原记录未提供总体说明。"));
       if (!qualification) entry.append(element("p", "historical-qualification", record.modelMode === "disabled" ? "这条历史运行没有启用模型，不作为本轮交易指令。" : "这条历史运行没有完整的必需模型执行凭据，不作为本轮交易指令。"));
       const group = data.recommendationHistory?.cohorts?.[record.dataAsOf];
-      if (window.tigerStockChart && group?.runId === record.runId) {
-        for (const symbol of Object.keys(group.stocks)) {
+      if (window.tigerStockChart && (group?.selections?.[record.runId] || group?.runId === record.runId)) {
+        for (const symbol of (group.selections?.[record.runId] || Object.keys(group.stocks))) {
           entry.append(element("h4", "", stockLabel(symbol)),
             window.tigerStockChart(data.recommendationHistory, record.dataAsOf, symbol, true));
         }
@@ -713,6 +724,17 @@
       const response = await fetch("/api/public/dashboard", { method: "GET", headers: { Accept: "application/json" }, cache: "no-store", credentials: "same-origin", signal: controller.signal });
       if (!response.ok) throw new Error(`HTTP_${response.status}`);
       const data = validateDashboard(await response.json());
+      const activeDay = decisionReport?.marketDate;
+      if (activeDay) {
+        const historyChanged = (previous, current) => {
+          if (previous?.asOf !== current?.asOf) return true;
+          const group = current?.cohorts?.[activeDay];
+          if (JSON.stringify(previous?.cohorts?.[activeDay]) !== JSON.stringify(group)) return true;
+          return Object.keys(group?.stocks ?? {}).some(symbol =>
+            JSON.stringify(previous?.series?.[symbol]) !== JSON.stringify(current?.series?.[symbol]));
+        };
+        if (historyChanged(dashboard?.recommendationHistory, data.recommendationHistory)) removeDecisionReportFrame();
+      }
       dashboard = data;
       byId("connection-notice").hidden = true;
       if (data.status === "active") renderActive(data); else renderAwaiting();
@@ -767,7 +789,7 @@
     byId("hero-market-date").textContent = marketDate || "—";
     const edition = byId("hero-edition-date");
     edition.hidden = !marketDate;
-    edition.textContent = marketDate ? `美股 · ${marketDate}` : "";
+    edition.textContent = marketDate ? `报告日期（北京） ${beijingDate(research.asOf)} · 美股收盘 ${marketDate}` : "";
     const deliveryId = byId("legacy-run-id");
     deliveryId.hidden = !plainText(runId);
     deliveryId.textContent = plainText(runId) ? `任务 ${runId}` : "";
