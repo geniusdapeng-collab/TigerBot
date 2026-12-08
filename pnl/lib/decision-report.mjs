@@ -86,7 +86,7 @@ for (const heading of document.querySelectorAll('#tab-daily h3, #tab-daily td b'
 for (const card of document.querySelectorAll('#selection-opinions article')) {
   const symbol = card.querySelector('h3')?.textContent.split(' · ')[0]?.trim();
   if (dailyHistory?.cohorts?.[dailySession]?.stocks[symbol]) {
-    card.append(window.tigerStockChart(dailyHistory, dailySession, symbol, false));
+    card.append(window.tigerStockChart(dailyHistory, dailySession, symbol, false, dailyHistory.runId));
   }
 }
 function showDaily(name) {
@@ -173,11 +173,11 @@ function reportEventHashes(markup) {
   return [...hashes].sort();
 }
 
-export function renderDecisionReport(bytes, history = null, day = null, reportDate = null) {
+export function renderDecisionReport(bytes, history = null, day = null, reportDate = null, runId = null) {
   const sessions = history && day ? Object.fromEntries(Object.entries(history.cohorts)
     .filter(([key]) => key <= day).sort(([a], [b]) => b.localeCompare(a)).slice(0, 6)) : {};
   const series = Object.fromEntries(Object.keys(sessions[day]?.stocks ?? {}).map(symbol => [symbol, history.series?.[symbol] ?? {}]));
-  const historyJson = JSON.stringify({ cohorts: sessions, series, asOf: history?.asOf ?? null }).replaceAll('<', '\\u003c');
+  const historyJson = JSON.stringify({ cohorts: sessions, series, runId, sellAdvisories: runId ? { [runId]: history?.sellAdvisories?.[runId] || {} } : {}, asOf: history?.asOf ?? null }).replaceAll('<', '\\u003c');
   const projection = labelScript + chartScript + '\nconst dailyHistory=' + historyJson
     + ';const dailySession=' + JSON.stringify(day) + ';\n' + SCRIPT;
   let raw;

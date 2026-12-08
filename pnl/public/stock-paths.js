@@ -32,7 +32,50 @@
     card.append(svg, details);
     return card;
   }
-  window.tigerStockChart = (history, day, symbol, forward) => {
+  function sellAdvice(card, asOf) {
+    const element = node('div', '');
+    const event = card.events.at(-1);
+    const label = card.remaining === 0 ? '建议退出剩余持仓' : card.remaining === 0.5 ? '建议减到原仓一半' : '继续持有';
+    element.append(node('strong', card.pending ? '卖出复核 · ' + card.pending : '卖出参考 · ' + label));
+    const date = card.evaluatedThrough;
+    if (card.entryDay) element.append(node('p', '假设买入　' + card.entryDay + ' 开盘 ' + card.entry.toFixed(2) +
+      ' 美元' + (card.sourceAction === 'watch' ? '（原意见为观察，初始风险距离取推荐前14日平均真实波幅的两倍）' : '（纸面计划）')));
+    if (event) element.append(node('p', '触发日　' + event.day + ' · ' + event.reason +
+      (Number.isFinite(event.observation) ? ' · 行情 ' + event.observation.toFixed(2) + ' 美元' : '')));
+    if (card.remaining > 0 && Number.isFinite(card.stop)) {
+      element.append(node('p', '第一目标 ' + card.target.toFixed(2) + '（' + card.targetBasis + '）· 下一交易日保护线 ' +
+        card.stop.toFixed(2) + ' 美元 · 短线期限 ' + card.deadline + ' 个交易日'));
+      if (card.warning) element.append(node('p', '连续两日跑输板块，关注是否跌破前日低点。'));
+      if (!card.benchmarkAvailable) element.append(node('small', '板块对比待补；相对强弱和到期落后条件待核验。'));
+    }
+    if (card.refutation) {
+      const link = node('a', '查看核验公告');
+      link.href = card.refutation.url;
+      element.append(node('p', card.refutation.reason), link);
+    }
+    if (date) element.append(node('small', '复核至 ' + date + (card.benchmark ? ' · 对照 ' + card.benchmark : '') +
+      (card.remaining > 0 && date < asOf ? ' · 行情待续' : '') + ' · 客户成交未知'));
+    if (card.events.length > 1) {
+      const log = node('details', '');
+      log.append(node('summary', '查看建议变化'));
+      for (const step of card.events) log.append(node('p', step.day + ' · ' + step.reason));
+      element.append(log);
+    }
+    return element;
+  }
+  window.renderTigerSellDesk = (container, history) => {
+    const cards = Object.values(history?.sellAdvisories || {}).flatMap(group => Object.values(group));
+    cards.sort((a,b) => b.signalDate.localeCompare(a.signalDate) || a.symbol.localeCompare(b.symbol));
+    container.replaceChildren();
+    if (!cards.length) container.append(node('p','等待可核验的推荐与行情。'));
+    for (const card of cards) {
+      const row = node('details', '');
+      const outcome = card.pending || (card.remaining === 0 ? '建议退出' : card.remaining === 0.5 ? '建议减到一半' : '继续持有');
+      row.append(node('summary', card.symbol + ' · ' + card.signalDate + ' 入选 · ' + outcome), sellAdvice(card, history.asOf));
+      container.append(row);
+    }
+  };
+  window.tigerStockChart = (history, day, symbol, forward, runId) => {
     const group = history?.cohorts?.[day];
     const original = group?.stocks?.[symbol];
     if (!original) return node('p', '该次推荐的逐日行情待补。');
@@ -42,6 +85,8 @@
     const days = forward ? group.forward || [] : recent;
     const marked = days.filter(d => d === day || (!forward && Boolean(history.cohorts[d]?.stocks[symbol])));
     const result = document.createElement('div');
+    const advice = history.sellAdvisories?.[runId]?.[symbol];
+    if (advice) result.append(sellAdvice(advice, history.asOf));
     const observed = Object.keys(closes).filter(d => d >= day && Number.isFinite(closes[d])).sort();
     const latest = observed.at(-1);
     if (latest) {

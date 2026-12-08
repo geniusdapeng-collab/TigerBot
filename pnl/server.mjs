@@ -137,7 +137,7 @@ export async function createPnlServer({ dataDir = process.env.TIGER_PNL_DATA_DIR
         const history = stockHistory.current;
         if (projected?.history !== history || projected?.report !== report) {
           const { bytes } = await decisionReports.verified(report.entry);
-          projected = { ...renderDecisionReport(bytes, history, report.meta.marketDate, beijingReportDate(report.entry.record.asOf)), history, report };
+          projected = { ...renderDecisionReport(bytes, history, report.meta.marketDate, beijingReportDate(report.entry.record.asOf), report.meta.runId), history, report };
         }
         const view = projected?.report === report ? projected : report;
         response.removeHeader('X-Frame-Options');
@@ -180,7 +180,7 @@ export async function createPnlServer({ dataDir = process.env.TIGER_PNL_DATA_DIR
         const target = research ? researchLedger : ledger;
         const accepted = await target.append(record);
         if (research && !accepted.replayed && refreshOnPublication) {
-          void stockHistory.refresh(researchLedger.entries.map(e => e.record)).catch(error =>
+          void stockHistory.refresh(researchLedger.entries.map(e => ({...e.record, publishedAt:e.acceptedAt}))).catch(error =>
             console.error(JSON.stringify({event: 'selection_refresh_failed', reason: error.name})));
         }
         json(response, accepted.replayed ? 200 : 201, { receipt: accepted }); return;
@@ -215,7 +215,7 @@ export async function createPnlServer({ dataDir = process.env.TIGER_PNL_DATA_DIR
   });
   server.requestTimeout = 15_000; server.headersTimeout = 10_000; server.timeout = 20_000; server.keepAliveTimeout = 5_000; server.maxRequestsPerSocket = 100;
   server.on('clientError', (_error, socket) => { if (socket.writable) socket.end('HTTP/1.1 400 Bad Request\r\nConnection: close\r\n\r\n'); });
-  return { server, ledger, researchLedger, refreshHistory: () => stockHistory.refresh(researchLedger.entries.map(e => e.record)), close: async () => {
+  return { server, ledger, researchLedger, refreshHistory: () => stockHistory.refresh(researchLedger.entries.map(e => ({...e.record, publishedAt:e.acceptedAt}))), close: async () => {
     let serverError;
     try { if (server.listening) { server.closeIdleConnections(); await new Promise((accept, reject) => server.close(error => error ? reject(error) : accept())); } } catch (error) { serverError = error; }
     const closed = await Promise.allSettled([researchLedger.close(), ledger.close()]);
