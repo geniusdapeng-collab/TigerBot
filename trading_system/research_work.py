@@ -6,6 +6,8 @@ client request cannot upgrade a saved five-stage execution to this contract.
 from __future__ import annotations
 
 from copy import deepcopy
+from hashlib import sha256
+from pathlib import Path
 
 RESEARCH_WORK_CONTRACT = "tiger.research-work/v1"
 WORK_CLEAN_CONTRACT = "tiger.document-semantics/v1"
@@ -13,7 +15,7 @@ EVIDENCE_VIEW_CONTRACT = "tiger.task-evidence-view/v1"
 SNAPSHOT_CONTRACT = "tiger.research-snapshot/v1"
 SEGMENT_CONTRACT = "tiger.document-semantics-segments/v1"
 
-_POLICY = {
+_BEFORE_DOCUMENT_RETRY = {
     "contract": RESEARCH_WORK_CONTRACT,
     "clean_contract": WORK_CLEAN_CONTRACT,
     "evidence_view_contract": EVIDENCE_VIEW_CONTRACT,
@@ -45,24 +47,45 @@ _POLICY = {
     "resume_identity": "same_run_source_input_account_deadline",
 }
 
-_PREVIOUS_POLICY = {**_POLICY, "parser_workers": 2, "document_workers": 4,
+_BEFORE_SERIAL_ANALYSIS = {**_BEFORE_DOCUMENT_RETRY, "analysis_workers": 3}
+_PREVIOUS_POLICY = {**_BEFORE_DOCUMENT_RETRY, "parser_workers": 2, "document_workers": 4,
                     "analysis_workers": 3}
 _LEGACY_POLICY = {key: value for key, value in _PREVIOUS_POLICY.items()
                   if key not in {"segment_contract", "segment_max_count",
                                  "segment_input_token_limit",
                                  "segment_context_characters"}}
-_BEFORE_DOCUMENT_RETRY = deepcopy(_POLICY)
-_POLICY.update(rejected_native_contract="tiger.rejected-native/document-retry-v2",
-               segment_input_token_limit=65536, segment_max_count=256)
-_ACCEPTED_POLICIES = (_POLICY, _BEFORE_DOCUMENT_RETRY, _PREVIOUS_POLICY, _LEGACY_POLICY)
+_DOCUMENT_RETRY_POLICY = {**_BEFORE_DOCUMENT_RETRY,
+                          "rejected_native_contract": "tiger.rejected-native/document-retry-v2",
+                          "segment_input_token_limit": 65536, "segment_max_count": 256}
+
+_POLICY = deepcopy(_DOCUMENT_RETRY_POLICY)
+
+# SHA-256 of the shipped research_work.py bytes, as recorded in source-manifest.json.
+# Each historical file is bound to exactly the contract it emitted at admission.
+_FROZEN_POLICIES = {
+    "7e35c0b49dabccc82130cf73c583bb7d9efbda35e5ce19699bc3190bb803b12d": _LEGACY_POLICY,
+    "7ba1004f1de9b6487c6dd385cddbecddad772b1e74b17af740d8c4e3ee4cde92": _PREVIOUS_POLICY,
+    "38ec2157833540dadf493689c5356573c2894dc2b8b98624f9fc91722caa877c": _BEFORE_SERIAL_ANALYSIS,
+    "0cfd241dd3cd9d68d8131af522a039b1f9b8788b4df085ff28cd8e2f2c406668": _BEFORE_DOCUMENT_RETRY,
+    "8635613e07673f2beadf33cbbdd8ae19e759f7ad9d51fd87bf11648f32e7a937": _DOCUMENT_RETRY_POLICY,
+}
 
 
 def research_work_policy(*, legacy: bool = False) -> dict:
     return deepcopy(_LEGACY_POLICY if legacy else _POLICY)
 
 
+def frozen_research_work_policy(source_hash: str) -> dict:
+    historical = _FROZEN_POLICIES.get(source_hash)
+    if historical is not None:
+        return deepcopy(historical)
+    if source_hash == sha256(Path(__file__).read_bytes()).hexdigest():
+        return research_work_policy()
+    raise ValueError("UNKNOWN_RESEARCH_WORK_SOURCE")
+
+
 def validate_research_work_policy(value) -> dict:
-    if value not in _ACCEPTED_POLICIES:
+    if value != _POLICY and value not in _FROZEN_POLICIES.values():
         raise ValueError("RESEARCH_WORK_POLICY_MISMATCH")
     return deepcopy(value)
 
