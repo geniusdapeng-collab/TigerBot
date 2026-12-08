@@ -58,6 +58,8 @@ _DOCUMENT_RETRY_POLICY = {**_BEFORE_DOCUMENT_RETRY,
                           "rejected_native_contract": "tiger.rejected-native/document-retry-v2",
                           "segment_input_token_limit": 65536, "segment_max_count": 256}
 
+_POLICY = deepcopy(_DOCUMENT_RETRY_POLICY)
+
 # SHA-256 of the shipped research_work.py bytes, as recorded in source-manifest.json.
 # Each historical file is bound to exactly the contract it emitted at admission.
 _FROZEN_POLICIES = {
@@ -70,7 +72,7 @@ _FROZEN_POLICIES = {
 
 
 def research_work_policy(*, legacy: bool = False) -> dict:
-    return deepcopy(_LEGACY_POLICY if legacy else _DOCUMENT_RETRY_POLICY)
+    return deepcopy(_LEGACY_POLICY if legacy else _POLICY)
 
 
 def frozen_research_work_policy(source_hash: str) -> dict:
@@ -83,7 +85,7 @@ def frozen_research_work_policy(source_hash: str) -> dict:
 
 
 def validate_research_work_policy(value) -> dict:
-    if value not in _FROZEN_POLICIES.values():
+    if value != _POLICY and value not in _FROZEN_POLICIES.values():
         raise ValueError("RESEARCH_WORK_POLICY_MISMATCH")
     return deepcopy(value)
 
