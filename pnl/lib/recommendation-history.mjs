@@ -1,6 +1,7 @@
 import { readFile, rename, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { randomUUID } from 'node:crypto';
+import { benchmarkFor, evaluateSellCard } from './sell-advisories.mjs';
 
 const calendarDay = /^\d{4}-\d{2}-\d{2}$/;
 const ticker = /^[A-Z][A-Z0-9.-]{0,14}$/;
@@ -23,12 +24,13 @@ export async function loadBars(symbol) {
   const listing = doc.data?.['us' + native];
   const series = listing?.qfqday ?? listing?.day;
   if (!Array.isArray(series) || !series.length) throw new Error('Dated closing series unavailable for ' + symbol);
-  const closes = {};
-  for (const [day, , raw] of series) {
-    const value = Number(raw);
-    if (calendarDay.test(day) && Number.isFinite(value) && value > 0) closes[day] = value;
+  const bars = {};
+  for (const [day, o, c, h, l] of series) {
+    const [open, close, high, low] = [o, c, h, l].map(Number);
+    if (calendarDay.test(day) && [open, close, high, low].every(v => Number.isFinite(v) && v > 0)
+        && low <= Math.min(open, close) && high >= Math.max(open, close)) bars[day] = {open, close, high, low};
   }
-  return closes;
+  return bars;
 }
 
 function cutoff(now) {
@@ -52,11 +54,16 @@ export function recordSelections(history, records) {
   }
 }
 
-export async function refreshHistory(history, records, getBars = loadBars, now = new Date()) {
+export async function refreshHistory(history, records, getBars = loadBars, now = new Date(), confirmations = []) {
   recordSelections(history, records);
   if (!Object.keys(history.cohorts).length) return;
   const end = cutoff(now);
-  const sessions = Object.keys(await getBars('SPY')).filter(d => d <= end).sort();
+  const cached = new Map();
+  function quotes(symbol) {
+    if (!cached.has(symbol)) cached.set(symbol, getBars(symbol));
+    return cached.get(symbol);
+  }
+  const sessions = Object.keys(await quotes('SPY')).filter(d => d <= end).sort();
   if (!sessions.length) throw new Error('No completed benchmark sessions');
   if (history.asOf && history.asOf > sessions.at(-1)) throw new Error('Benchmark data regressed');
   history.asOf = sessions.at(-1);
@@ -85,7 +92,8 @@ export async function refreshHistory(history, records, getBars = loadBars, now =
     while (pending.length) {
       const [symbol, groups] = pending.shift();
       try {
-        const bars = await getBars(symbol);
+        const observations = await quotes(symbol);
+        const bars = Object.fromEntries(Object.entries(observations).map(([date, row]) => [date, row?.close ?? row]));
         const prices = series[symbol];
         for (const day of sessions) {
           if ((day >= groups.start || Object.hasOwn(prices, day)) && Number.isFinite(bars[day]) && bars[day] > 0) {
@@ -101,6 +109,37 @@ export async function refreshHistory(history, records, getBars = loadBars, now =
     }
   }
   await Promise.all(Array.from({ length: Math.min(4, pending.length) }, worker));
+  history.sellAdvisories ??= {};
+  for (const record of records) {
+    if (![2, 3].includes(record.schemaVersion) || record.status !== 'completed') continue;
+    const cards = history.sellAdvisories[record.runId] ??= {};
+    for (const pick of record.executionDecisions || []) {
+      if (!['buy', 'watch'].includes(pick.action)) continue;
+      const prior = cards[pick.symbol];
+      if (prior?.remaining === 0) continue;
+      const refutation = confirmations.find(item => item.runId === record.runId && item.symbol === pick.symbol &&
+        Date.parse(item.confirmedAt) >= Date.parse(record.publishedAt || record.asOf) && Date.parse(item.confirmedAt) <= now.getTime());
+      if (prior?.evaluatedThrough === history.asOf && !prior.pending && !refutation) continue;
+      const sector = benchmarkFor(pick.symbol);
+      const [stock, index] = await Promise.allSettled([quotes(pick.symbol), sector ? quotes(sector) : null]);
+      const card = evaluateSellCard({record, pick, bars:stock.value || {}, benchmark:index.value,
+        sessions, until:history.asOf, prior, refutation});
+      cards[pick.symbol] = card;
+    }
+  }
+}
+
+// Optional operator-reviewed issuer announcements. No public write route.
+async function readConfirmations(dataDir) {
+  let rows;
+  try { rows = JSON.parse(await readFile(join(dataDir, 'sell-refutations.json'), 'utf8')); }
+  catch (error) { if (error.code === 'ENOENT') return []; throw error; }
+  if (!Array.isArray(rows) || rows.some(row => !row || !/^run-[a-f0-9]{32}$/.test(row.runId)
+      || !ticker.test(row.symbol) || !Number.isFinite(Date.parse(row.confirmedAt))
+      || typeof row.reason !== 'string' || !row.reason.trim() || row.reason.length > 2000
+      || !/^https:\/\//.test(row.url) || !URL.canParse(row.url))) throw new Error('Invalid sell refutation evidence');
+  return rows.map(({runId, symbol, confirmedAt, reason, url}) => ({runId, symbol, confirmedAt, reason, url}))
+    .sort((a, b) => Date.parse(a.confirmedAt) - Date.parse(b.confirmedAt));
 }
 
 export async function openHistory(dataDir) {
@@ -122,7 +161,8 @@ export async function openHistory(dataDir) {
           const snapshot = queued;
           queued = null;
           const updated = structuredClone(current);
-          await refreshHistory(updated, snapshot);
+          const confirmations = await readConfirmations(dataDir);
+          await refreshHistory(updated, snapshot, loadBars, new Date(), confirmations);
           const temporary = path + '.' + randomUUID() + '.tmp';
           await writeFile(temporary, JSON.stringify(updated), { mode: 0o600, flag: 'wx' });
           await rename(temporary, path);

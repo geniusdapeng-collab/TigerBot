@@ -462,7 +462,7 @@
         metrics.append(metric);
       }
       article.append(metrics);
-      if (window.tigerStockChart) article.append(window.tigerStockChart(dashboard?.recommendationHistory, research.dataAsOf, item.symbol, false));
+      if (window.tigerStockChart) article.append(window.tigerStockChart(dashboard?.recommendationHistory, research.dataAsOf, item.symbol, false, research.runId));
       addInstructionReason(article, "执行办法", item.entry_condition, "instruction-execution");
       addInstructionReason(article, "何时撤销 / 离场", item.invalidation, "instruction-invalidation");
       addInstructionReason(article, "主要风险", item.risk_note, "instruction-risk");
@@ -519,7 +519,7 @@
       if (window.tigerStockChart && (group?.selections?.[record.runId] || group?.runId === record.runId)) {
         for (const symbol of (group.selections?.[record.runId] || Object.keys(group.stocks))) {
           entry.append(element("h4", "", stockLabel(symbol)),
-            window.tigerStockChart(data.recommendationHistory, record.dataAsOf, symbol, true));
+            window.tigerStockChart(data.recommendationHistory, record.dataAsOf, symbol, true, record.runId));
         }
       }
       for (const decision of record.decisions || []) {
@@ -727,7 +727,7 @@
       const activeDay = decisionReport?.marketDate;
       if (activeDay) {
         const historyChanged = (previous, current) => {
-          if (previous?.asOf !== current?.asOf) return true;
+          if (previous?.asOf !== current?.asOf || JSON.stringify(previous?.sellAdvisories?.[decisionReport?.runId]) !== JSON.stringify(current?.sellAdvisories?.[decisionReport?.runId])) return true;
           const group = current?.cohorts?.[activeDay];
           if (JSON.stringify(previous?.cohorts?.[activeDay]) !== JSON.stringify(group)) return true;
           return Object.keys(group?.stocks ?? {}).some(symbol =>
@@ -736,6 +736,7 @@
         if (historyChanged(dashboard?.recommendationHistory, data.recommendationHistory)) removeDecisionReportFrame();
       }
       dashboard = data;
+      window.renderTigerSellDesk?.(byId("sell-cards"), data.recommendationHistory);
       byId("connection-notice").hidden = true;
       if (data.status === "active") renderActive(data); else renderAwaiting();
       renderResearch(data);
