@@ -1,5 +1,4 @@
 """Focused regressions for the 2026-11-11 default-v2 reliability release."""
-from copy import deepcopy
 import sqlite3
 import threading
 import time
@@ -12,7 +11,7 @@ from test_task_work_units import create, unit
 from trading_system import agent_runner as runner
 from trading_system import pipeline
 from trading_system.providers.base import DataProvider
-from trading_system.research_work import research_work_policy, validate_research_work_policy
+from trading_system.research_work import frozen_research_work_policy, research_work_policy, validate_research_work_policy
 from trading_system.tasks import Coordinator, WorkUnitError
 from trading_system.universe import load_universe
 
@@ -104,10 +103,8 @@ def test_large_workload_capacity_preserves_frozen_policy_compatibility(tmp_path)
     policy = research_work_policy()
     assert policy["document_workers"] >= 16
     assert policy["analysis_workers"] == 1
-    previous = deepcopy(policy)
-    previous["parser_workers"] = 2
-    previous["document_workers"] = 4
-    previous["analysis_workers"] = 3
+    previous = frozen_research_work_policy("7ba1004f1de9b6487c6dd385cddbecddad772b1e74b17af740d8c4e3ee4cde92")
+    assert previous["document_workers"] == 4
     assert validate_research_work_policy(previous) == previous
 
     store = create(tmp_path, [unit(f"capacity-{number:03d}") for number in range(64)])
