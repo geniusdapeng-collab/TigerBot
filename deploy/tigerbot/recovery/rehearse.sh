@@ -34,3 +34,24 @@ assert report["ready"] and report["native_ready"] and report["business_deadline_
 assert report["execution_mode"] == "paper" and not report["model_key_verified"]
 print("Restored worker doctor passed. Private web authentication and inactive paid timers verified.")
 PY
+
+# Exercise a real systemd handover on this disposable runner. Delay the
+# two test timers and prohibit network access for their jobs.
+for kind in tick publish; do
+ sudo install -d "/run/systemd/system/tigerbot-$kind.timer.d" "/run/systemd/system/tigerbot-$kind.service.d"
+ printf '[Timer]\nOnBootSec=\nOnCalendar=\nOnActiveSec=1d\n' | sudo tee "/run/systemd/system/tigerbot-$kind.timer.d/rehearsal.conf" >/dev/null
+ printf '[Service]\nIPAddressDeny=any\n' | sudo tee "/run/systemd/system/tigerbot-$kind.service.d/rehearsal.conf" >/dev/null
+done
+for name in deepseek-key tiger-pnl-research-key; do
+ sudo install -m 0600 /dev/null "/etc/tigerbot/$name"
+ printf 'disposable-ci-fixture\n' | sudo tee "/etc/tigerbot/$name" >/dev/null
+done
+printf '{"daily_cny":1,"valid_through":"%s"}\n' "$(date -u -d tomorrow +%F)" | sudo tee /etc/tigerbot/model-budget.json >/dev/null
+sudo chmod 0644 /etc/tigerbot/model-budget.json
+sudo systemctl daemon-reload
+sudo bash "$kit/restore.sh" activate
+sudo bash "$kit/restore.sh" status
+for unit in tigerbot-web.service tigerbot-tick.timer tigerbot-publish.timer; do
+ systemctl is-enabled --quiet "$unit" && systemctl is-active --quiet "$unit"
+done
+sudo systemctl disable --now tigerbot-tick.timer tigerbot-publish.timer tigerbot-web.service
