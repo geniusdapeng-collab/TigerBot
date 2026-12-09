@@ -933,9 +933,17 @@ def test_explicit_rejected_native_keeps_known_usage_with_bounded_document_retry(
         response.url, response.history = url, []
         return response
     monkeypatch.setattr(requests, "post", post)
-    with pytest.raises(WorkUnitError):
-        with observed.step("clean.llm_semantic", {"TEST_FIXTURE": "known rejected envelope"}):
-            clean_round(client, [raw()], acquisition=acquisition)
+    if kind == "length":
+        with observed.step("clean.llm_semantic", {"TEST_FIXTURE": "known rejected envelope"}) as scope:
+            cleaned = clean_round(client, [raw()], acquisition=acquisition)
+            scope.output({"documents": cleaned})
+        # A document whose model answer hit the output ceiling is disclosed
+        # as an unverifiable gap and dropped; it must not abort the report.
+        assert cleaned == []
+    else:
+        with pytest.raises(WorkUnitError):
+            with observed.step("clean.llm_semantic", {"TEST_FIXTURE": "known rejected envelope"}):
+                clean_round(client, [raw()], acquisition=acquisition)
     replay = FixtureReplay(observed, admission, policy)
     result = partial_work_accounting(replay)
     expected_calls = 2 if kind == "length" else 1
@@ -999,3 +1007,35 @@ def test_coherently_changed_report_run_id_cannot_relabel_its_admission():
     verify_report_identity({"run_id": "original-run"}, {"run_id": "original-run"}, admission)
     with pytest.raises(EvidenceInvalid):
         verify_report_identity({"run_id": "another-run"}, {"run_id": "another-run"}, admission)
+
+
+def test_one_truncated_document_does_not_block_the_other_documents(observed, monkeypatch):
+    admission, policy, acquisition, client = prepare_proof_context(observed)
+    docs = [raw("source-1"), raw("source-2")]
+    sent = []
+
+    def post(url, **kwargs):
+        wire = json.loads(kwargs["data"])
+        user = wire["messages"][-1]["content"].split("\nJSON schema:\n", 1)[0]
+        payload = json.loads(user.split("\n", 1)[1])
+        sent.append(payload["source"]["id"])
+        if payload["phase"] == "extract" and payload["source"]["id"] == "source-1":
+            value = native("{truncated assistant content", "mixed-truncated-" + str(len(sent)))
+            value["choices"][0]["finish_reason"] = "length"
+        elif payload["phase"] == "extract":
+            value = {"annotation": annotation()}
+        else:
+            value = review()
+        response = Response(native(json.dumps(value, ensure_ascii=False), "mixed-ok-" + str(len(sent))))
+        response.url, response.history = url, []
+        return response
+
+    monkeypatch.setattr(requests, "post", post)
+    with observed.step("clean.llm_semantic", {"TEST_FIXTURE": "one truncated filing"}) as scope:
+        cleaned = clean_round(client, docs, acquisition=acquisition)
+        scope.output({"documents": cleaned})
+    assert [document.raw.doc_id for document in cleaned] == ["source-2"]
+    assert sent.count("source-1") == 2 and sent.count("source-2") == 2
+    replay = FixtureReplay(observed, admission, policy)
+    result = partial_work_accounting(replay)
+    assert result["format_reanswers"] == 1 and result["semantics_state"] == "unverified"
