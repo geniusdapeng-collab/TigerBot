@@ -13,6 +13,9 @@
     if (!valid.length) return node('p', '正在等待可核验的收盘行情。');
     const svg = plot('svg', {viewBox:'0 0 440 128', width:'100%', role:'img', 'aria-label':'逐交易日收盘走势'});
     const min = Math.min(...valid), max = Math.max(...valid);
+    // Earlier selections keep the historical label; the newest selected
+    // session is called out so two entries are not read as the same event.
+    const latestMark = marked.at(-1);
     let prev;
     const details = document.createElement('details');
     details.append(node('summary', '查看日期和收盘价'));
@@ -20,13 +23,16 @@
       const value = closes[d], x = 30 + i * 75;
       svg.append(plot('text', {x, y:122, fill:'currentColor','text-anchor':'middle','font-size':12}, d.slice(5)));
       const mark = marked.includes(d);
-      details.append(node('p', d + '　' + (Number.isFinite(value) ? value.toFixed(2) : '行情待补') + (mark ? '　入选' : '')));
+      const selectionLabel = !mark ? '' : marked.length > 1
+        ? (d === latestMark ? '（最新入选）' : '（曾入选）') : '入选';
+      details.append(node('p', d + '　' + (Number.isFinite(value) ? value.toFixed(2) : '行情待补') + (selectionLabel ? '　' + selectionLabel : '')));
       if (!Number.isFinite(value)) { prev = null; continue; }
       const y = max === min ? 55 : 82 - 48 * (value-min)/(max-min);
       if (prev) svg.append(plot('line', {x1:prev.x,y1:prev.y,x2:x,y2:y,stroke:'#3682ab','stroke-width':2.5}));
       svg.append(plot('circle',{cx:x,cy:y,r:mark?5:3,fill:mark?'#aa6619':'#297793'}));
       svg.append(plot('text',{x,y:y-10,fill:'currentColor','text-anchor':'middle','font-size':12},value.toFixed(2)));
-      if (mark) svg.append(plot('text',{x,y:104,fill:'currentColor','text-anchor':'middle','font-size':11},'曾入选'));
+      if (mark) svg.append(plot('text',{x,y:104,fill:'currentColor','text-anchor':'middle','font-size':11},
+        d === latestMark && marked.length > 1 ? '最新入选' : '曾入选'));
       prev = { x, y };
     }
     card.append(svg, details);
