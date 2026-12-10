@@ -15,6 +15,7 @@ const [html, script] = await Promise.all([
   readFile(new URL('../public/index.html', import.meta.url), 'utf8'),
   readFile(new URL('../public/app.js', import.meta.url), 'utf8'),
 ]);
+const stockScript = await readFile(new URL('../public/stock-paths.js', import.meta.url), 'utf8');
 const decode = value => value.replace(/&(#x[\da-f]+|#\d+|amp|lt|gt|quot|apos|nbsp);/gi, (_whole, code) =>
   code[0] === '#' ? String.fromCodePoint(parseInt(code.slice(code[1]?.toLowerCase() === 'x' ? 2 : 1), code[1]?.toLowerCase() === 'x' ? 16 : 10))
     : ({ amp: '&', lt: '<', gt: '>', quot: '"', apos: "'", nbsp: '\u00a0' })[code.toLowerCase()]);
@@ -200,6 +201,27 @@ async function api(t, { records = 0, research = false } = {}) {
   };
   return { ...app, read, data: await read() };
 }
+
+test('two selection markers label the newest entry distinctly from the earlier one', () => {
+  const document = testDocument('<body><div id="chart"></div></body>', 900);
+  const window = {};
+  runInNewContext(stockScript, { document, window }, { filename: 'public/stock-paths.js', timeout: 2000 });
+  const history = {
+    asOf: '2026-12-09',
+    cohorts: {
+      '2026-12-02': { stocks: { PG: {} }, backward: ['2026-12-02'],
+        forward: ['2026-12-02', '2026-12-03', '2026-12-04', '2026-12-07', '2026-12-08', '2026-12-09'] },
+      '2026-12-09': { stocks: { PG: {} } },
+    },
+    series: { PG: { '2026-12-02': 174.32, '2026-12-03': 175.15, '2026-12-04': 175.88,
+      '2026-12-07': 176.77, '2026-12-08': 177.08, '2026-12-09': 176.53 } },
+  };
+  const result = window.tigerStockChart(history, '2026-12-02', 'PG', false, 'run-test');
+  const text = result.textContent;
+  assert.match(text, /2026-12-02[\s\S]*（曾入选）/);
+  assert.match(text, /2026-12-09[\s\S]*（最新入选）/);
+  assert.match(text, /最新入选/);
+});
 
 test('empty real API keeps account and research empty without invented performance or zero-price orders', async t => {
   const { data } = await api(t); const view = await page(data);
