@@ -3,6 +3,8 @@ from datetime import datetime, timezone
 import fcntl
 from pathlib import Path
 
+import pytest
+
 from trading_system.agent_evidence import atomic_json, read_json
 from tigerbot.scheduler import BEIJING, new_session, record
 from tigerbot.site_delivery import publish_next
@@ -52,6 +54,85 @@ def test_unconfigured_and_overlapping_invocations_do_not_publish(tmp_path):
     with (tmp_path / "website.lock").open("w") as lock:
         fcntl.flock(lock, fcntl.LOCK_EX)
         assert publish_next(tmp_path, "fixture", publisher=no_publication)["status"] == "busy"
+
+
+@pytest.mark.parametrize("code", ["PUBLICATION_EVIDENCE_INVALID", "PUBLICATION_SUPERSEDED"])
+def test_permanently_blocked_old_report_does_not_hold_newer_report(tmp_path, code):
+    set_session(tmp_path, "2026-11-27", "succeeded", "2")
+    set_session(tmp_path, "2026-11-28", "succeeded", "3")
+    calls = []
+
+    def publish(_, item, token):
+        calls.append(item["session"])
+        if item["session"] == "2026-11-27":
+            return {"status": "blocked", "code": code}
+        return {"status": "published_and_verified"}
+
+    result = publish_next(tmp_path, "fixture", clock=lambda: NOW, publisher=publish)
+    assert result["status"] == "published_and_verified" and result["session"] == "2026-11-28"
+    assert calls == ["2026-11-27", "2026-11-28"]
+    assert read_json(tmp_path, "website/2026-11-27.json")["code"] == code
+    later = publish_next(tmp_path, "fixture", clock=lambda: NOW, publisher=publish)
+    assert later["status"] == "blocked" and later["session"] == "2026-11-27"
+    assert calls.count("2026-11-27") == (1 if code == "PUBLICATION_SUPERSEDED" else 2)
+
+
+@pytest.mark.parametrize("status,code", [
+    ("blocked", "PUBLICATION_AUTHORITY_REJECTED"),
+    ("needs_reconcile", "PUBLICATION_OUTCOME_UNKNOWN"),
+    ("needs_reconcile", "PUBLICATION_EVIDENCE_UNAVAILABLE"),
+])
+def test_global_or_uncertain_problem_preserves_oldest_first_order(tmp_path, status, code):
+    set_session(tmp_path, "2026-11-27", "succeeded", "2")
+    set_session(tmp_path, "2026-11-28", "succeeded", "3")
+
+    def publish(_, item, token):
+        assert item["session"] == "2026-11-27"
+        return {"status": status, "code": code}
+
+    for _ in range(2):
+        result = publish_next(tmp_path, "fixture", clock=lambda: NOW, publisher=publish)
+        assert (result["status"], result["code"], result["session"]) == (status, code, "2026-11-27")
+    assert not (tmp_path / "website/2026-11-28.json").exists()
+
+
+def test_mismatched_local_website_state_is_preserved_and_reconciled_from_original(tmp_path):
+    set_session(tmp_path, "2026-11-27", "succeeded", "2")
+    set_session(tmp_path, "2026-11-28", "succeeded", "3")
+    wrong_state = {"schema_version": "tigerbot.website-delivery/v1", "status": "published_and_verified",
+                   "session": "2026-11-27", "run_id": "run-" + "1" * 32, "receipt_sha256": "1" * 64}
+    original = atomic_json(tmp_path, "website/2026-11-27.json", wrong_state)
+    calls = []
+
+    def reconcile(_, item, token):
+        calls.append((item["session"], item["run_id"], item["proof"]["receipt_sha256"]))
+        return {"status": "published_and_verified"}
+
+    first = publish_next(tmp_path, "fixture", clock=lambda: NOW, publisher=reconcile)
+    second = publish_next(tmp_path, "fixture", clock=lambda: NOW, publisher=reconcile)
+    assert first["session"] == "2026-11-27" and second["session"] == "2026-11-28"
+    assert calls == [("2026-11-27", "run-" + "2" * 32, "2" * 64),
+                     ("2026-11-28", "run-" + "3" * 32, "3" * 64)]
+    assert read_json(tmp_path, "website/2026-11-27.json") == wrong_state
+    recovered = read_json(tmp_path, "website/recovered/2026-11-27.json")
+    assert recovered["run_id"] == "run-" + "2" * 32 and recovered["receipt_sha256"] == "2" * 64
+    assert original.is_file()
+
+
+def test_corrupt_sidecar_and_recovery_never_allow_an_unverified_write(tmp_path):
+    set_session(tmp_path, "2026-11-27", "succeeded", "2")
+    set_session(tmp_path, "2026-11-28", "succeeded", "3")
+    for location in ("website", "website/recovered"):
+        atomic_json(tmp_path, f"{location}/2026-11-27.json", {})
+
+    def reconcile(_, item, token):
+        assert item["session"] == "2026-11-28"
+        return {"status": "published_and_verified"}
+
+    result = publish_next(tmp_path, "fixture", clock=lambda: NOW, publisher=reconcile)
+    assert result["session"] == "2026-11-28"
+    result = publish_next(tmp_path, "fixture", clock=lambda: NOW, publisher=reconcile)
+    assert (result["session"], result["code"]) == ("2026-11-27", "PUBLICATION_DELIVERY_STATE_INVALID")
 
 
 def test_skips_old_incomplete_and_corrupt_session_records(tmp_path, caplog):

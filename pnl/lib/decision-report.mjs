@@ -126,7 +126,7 @@ function resetResearchSecurities() {
 }
 function publishHeight() {
   const height = Math.ceil(wrap.getBoundingClientRect().height);
-  if (height > 0) window.parent.postMessage({type:'tiger-decision-report-height',height}, '*');
+  if (height > 0) window.parent.postMessage({type:'tiger-decision-report-height',height,runId:dailyHistory.runId}, '*');
 }
 new ResizeObserver(publishHeight).observe(wrap);
 window.addEventListener('load', publishHeight);

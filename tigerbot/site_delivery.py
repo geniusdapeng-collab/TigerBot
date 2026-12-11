@@ -13,6 +13,8 @@ from trading_system.agent_evidence import json_bytes
 
 LOGGER = logging.getLogger(__name__)
 SCHEMA = "tigerbot.website-delivery/v1"
+_OUTCOMES = ("published_and_verified", "needs_reconcile", "blocked")
+_SESSION_BLOCKS = ("PUBLICATION_EVIDENCE_INVALID", "PUBLICATION_SUPERSEDED")
 
 
 def publish_daily_status(root, token, *, clock=utc_now, transport=_request):
@@ -61,9 +63,22 @@ def publish_next(root: Path, token: str, *, clock=utc_now, publisher=publish_ses
         os.close(fd)
 
 
+def _delivery_state(root, relative, identity):
+    path = safe_path(root, relative, must_exist=False)
+    if not path.exists():
+        return None
+    saved = read_json(root, relative)
+    if (not isinstance(saved, dict) or saved.get("status") not in _OUTCOMES
+            or any(saved.get(key) != value for key, value in identity.items())):
+        raise EvidenceInvalid("RESULT_INVALID", "Stored Tiger website delivery differs from its original native run")
+    return saved
+
+
 def _publish_next(root, token, clock, publisher):
     cutoff = (clock().astimezone(NEW_YORK).date() - timedelta(days=7)).isoformat()
     sessions = checked_root(root / "sessions")
+    checked_root(root / "website")
+    deferred = None
     for path in sorted(sessions.glob("????-??-??.json")):
         if path.stem < cutoff:
             continue
@@ -77,22 +92,41 @@ def _publish_next(root, token, clock, publisher):
             continue
         if item["status"] != "succeeded":
             continue
+        proof = item.get("proof")
+        identity = {"schema_version": SCHEMA, "session": session, "run_id": item["run_id"],
+                    "receipt_sha256": proof.get("receipt_sha256") if isinstance(proof, dict) else None}
         relative = f"website/{session}.json"
-        receipt_path = safe_path(root, relative, must_exist=False)
-        if receipt_path.exists():
-            saved = read_json(root, relative)
-            if (not isinstance(saved, dict) or saved.get("schema_version") != SCHEMA
-                    or saved.get("session") != session or saved.get("run_id") != item["run_id"]
-                    or saved.get("receipt_sha256") != (item.get("proof") or {}).get("receipt_sha256")):
-                raise EvidenceInvalid("RESULT_INVALID", "Stored Tiger website delivery differs from its original native run")
-            if saved.get("status") == "published_and_verified":
+        try:
+            saved = _delivery_state(root, relative, identity)
+        except EvidenceInvalid:
+            # Preserve the damaged sidecar. The publisher can re-derive delivery
+            # through the original key and authenticated/public readbacks.
+            relative = f"website/recovered/{session}.json"
+            try:
+                saved = _delivery_state(root, relative, identity)
+            except EvidenceInvalid:
+                LOGGER.warning("Cannot verify Tiger website delivery state for %s", session)
+                deferred = deferred or {"session": session, "run_id": item["run_id"], "status": "blocked",
+                                        "code": "PUBLICATION_DELIVERY_STATE_INVALID"}
                 continue
+            if saved is None:
+                LOGGER.warning("Recovering Tiger website delivery state for %s", session)
+        if saved and saved["status"] == "published_and_verified":
+            continue
+        if saved and saved["status"] == "blocked" and saved.get("code") == "PUBLICATION_SUPERSEDED":
+            deferred = deferred or {"session": session, "run_id": item["run_id"], "status": "blocked",
+                                    "code": "PUBLICATION_SUPERSEDED"}
+            continue
         outcome = publisher(root, item, token)
-        if (not isinstance(outcome, dict) or outcome.get("status")
-                not in {"published_and_verified", "needs_reconcile", "blocked"}):
+        if not isinstance(outcome, dict) or outcome.get("status") not in _OUTCOMES:
             raise EvidenceInvalid("RESULT_INVALID", "Invalid Tiger website publication outcome")
-        state = {**outcome, "schema_version": SCHEMA, "session": session, "run_id": item["run_id"],
-                 "receipt_sha256": (item.get("proof") or {}).get("receipt_sha256"), "checked_at": clock().isoformat()}
+        state = {**outcome, **identity, "checked_at": clock().isoformat()}
         atomic_json(root, relative, state)
-        return {key: state[key] for key in ("session", "run_id", "status", "code", "report_status") if key in state}
-    return {"status": "no_verified_report_pending"}
+        result = {key: state[key] for key in ("session", "run_id", "status", "code", "report_status") if key in state}
+        if state["status"] == "blocked" and state.get("code") in _SESSION_BLOCKS:
+            if not saved or saved.get("code") != state["code"]:
+                LOGGER.warning("Deferred Tiger website delivery for %s (%s)", session, state["code"])
+            deferred = deferred or result
+            continue
+        return result
+    return deferred or {"status": "no_verified_report_pending"}

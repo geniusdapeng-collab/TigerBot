@@ -645,9 +645,20 @@
     byId("decision-report-fallback").hidden = false;
   }
 
+  function decisionReportMatchesLatest() {
+    const research = dashboard?.research?.latest;
+    return decisionReport && research?.runId === decisionReport.runId && research.dataAsOf === decisionReport.marketDate;
+  }
+
   function displayDecisionReport() {
     byId("decision-report").hidden = !decisionReport;
-    if (!decisionReport || byId("main-panel-research").hidden || byId("research-panel-overview").hidden
+    if (!decisionReport) return;
+    if (!decisionReportMatchesLatest()) {
+      if (byId("decision-report-frame")) removeDecisionReportFrame();
+      byId("decision-report-status").textContent = `最近可读完整晨报 · 美股 ${decisionReport.marketDate} · 请在新标签页阅读`;
+      return;
+    }
+    if (byId("main-panel-research").hidden || byId("research-panel-overview").hidden
       || byId("decision-report-frame")) return;
 
     const frame = element("iframe", "decision-report-frame is-loading");
@@ -669,8 +680,9 @@
 
   function resizeDecisionReport(event) {
     const frame = byId("decision-report-frame");
-    const { type, height } = event.data ?? {};
+    const { type, height, runId } = event.data ?? {};
     if (!frame || event.source !== frame.contentWindow || event.origin !== "null" || type !== "tiger-decision-report-height"
+      || !decisionReportMatchesLatest() || runId !== decisionReport.runId
       || !finite(height) || height < 1 || height > 200000) return;
 
     const frameHeight = String(Math.max(240, Math.ceil(height)));
@@ -696,7 +708,8 @@
       if (report !== null && (!report || typeof report.runId !== "string" || !/^run-[a-f0-9]{32}$/.test(report.runId)
         || !calendarDate(report.marketDate) || typeof report.sha256 !== "string"
         || !/^[a-f0-9]{64}$/.test(report.sha256))) throw new Error("INVALID_DECISION_REPORT");
-      if (report?.sha256 !== decisionReport?.sha256) removeDecisionReportFrame();
+      if (report?.runId !== decisionReport?.runId || report?.marketDate !== decisionReport?.marketDate
+        || report?.sha256 !== decisionReport?.sha256) removeDecisionReportFrame();
       decisionReport = report;
       displayDecisionReport();
     } catch {
@@ -736,6 +749,7 @@
         if (historyChanged(dashboard?.recommendationHistory, data.recommendationHistory)) removeDecisionReportFrame();
       }
       dashboard = data;
+      displayDecisionReport();
       window.renderTigerSellDesk?.(byId("sell-cards"), data.recommendationHistory);
       byId("connection-notice").hidden = true;
       if (data.status === "active") renderActive(data); else renderAwaiting();
@@ -812,8 +826,8 @@
 
     renderResearchMetrics(research);
     byId("hero-status").textContent = !research ? "等待完整研究" : allExpired ? "已过有效期" : ageDays >= 2 ? "最近公开研究" : "模型研究 · 已核验";
-    byId("legacy-delivery-badge").textContent = research ? "已发布报告" : "等待公开记录";
-    byId("legacy-flow").textContent = research ? "报告已发布" : "等待发布";
+    byId("legacy-delivery-badge").textContent = research ? "已公开研究" : "等待公开记录";
+    byId("legacy-flow").textContent = research ? "研究摘要已发布" : "等待发布";
     byId("legacy-evidence").textContent = !research ? "等待核验" : research.schemaVersion === 3 ? "模型与回执已核验" : "模型凭据已核验";
     byId("legacy-decision").textContent = !research ? "等待本轮决策" : allExpired ? "指令已过有效期" : plans.length ? `买入 ${buys} · 观察 ${plans.length - buys}` : "本轮无新增单票计划";
     byId("hero-summary").textContent = !research
