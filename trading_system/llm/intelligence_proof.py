@@ -783,6 +783,45 @@ def _project_gaps(events):
             for cell, row in latest.items()]
 
 
+def _verify_frozen_assessment(archive, bundle, plan, assessment):
+    stage = "intelligence.freeze"
+    events = [event for event in archive.events(bundle["job_id"])
+              if event["sequence"] <= bundle["event_head"]["sequence"]]
+    recorded = next((event for event in reversed(events) if event["kind"] == "assessment"), None)
+    if recorded is None:
+        _fail(stage)
+
+    # Acquisition can permanently leave some cells unresolved. Reconstruct
+    # those gaps at the time the semantic assessment was recorded.
+    prior_gaps = _project_gaps(event for event in events if event["sequence"] < recorded["sequence"])
+    terminal = {row["cell_id"]: row for row in prior_gaps
+                if row["status"] in {"source_unresolved", "model_unresolved"}}
+    semantic = _normalized_assessment(assessment)
+    coverage, gaps = [], []
+    source_fields = {"source_diagnostics", "source_reason"}
+    for row, cell in zip(semantic["coverage"], plan["coverage_cells"], strict=True):
+        preserved = terminal.get(cell["cell_id"], row)
+        if (row["cell_id"] != cell["cell_id"] or preserved["target_id"] != cell["target_id"]
+                or preserved.get("required", cell["required"]) is not cell["required"]):
+            _fail(stage)
+        coverage.append(preserved)
+        gaps.append({**{key: value for key, value in preserved.items() if key not in source_fields},
+                     "reason": preserved.get("reason", "DETERMINISTIC_ASSESSMENT"),
+                     "required": cell["required"]})
+
+    _same(recorded["payload"], {"claims_sha256": _hash(semantic["claims"]),
+                                "coverage_sha256": _hash(coverage)}, stage)
+    _same(bundle["claims"], semantic["claims"], stage)
+    _same(bundle["coverage"], coverage, stage)
+    _same(bundle["gaps"], _project_gaps(events), stage)
+    _same([{key: value for key, value in row.items() if key not in source_fields}
+           for row in bundle["gaps"]], gaps, stage)
+    missing = [row["cell_id"] for row in gaps if row["required"] and row["status"] != "present"]
+    _same(bundle["missing_required"], missing, stage)
+    if bundle["state"] != ("partial" if missing else "completed"):
+        _fail(stage)
+
+
 def _member_material_types(member):
     values = member.get("material_types")
     return set(values) if isinstance(values, list) and values else {member["material_type"]}
@@ -1340,21 +1379,7 @@ def _verify_clean(replay, registry, archive, bundle, frontier, plan, snapshots, 
     _same(replay.value("clean.cross_validate"), {"documents": cleaned, "scoring_documents": scored, "stats": stats}, "clean.cross_validate")
     _same(replay.inputs["intelligence.freeze"], {"frontier_hash": frontier["manifest_sha256"],
         "documents": cleaned, "stats": stats}, "intelligence.freeze")
-    assessment = _normalized_assessment(semantic.assessment_rows(cleaned, plan))
-    _same(bundle["claims"], assessment["claims"], "intelligence.freeze")
-    _same(bundle["coverage"], assessment["coverage"], "intelligence.freeze")
-    gaps = [{**row, "reason": row.get("reason", "DETERMINISTIC_ASSESSMENT"),
-             "required": cell["required"]} for row, cell in zip(assessment["coverage"], plan["coverage_cells"], strict=True)]
-    observed_gaps = [{key: value for key, value in row.items() if key not in {"source_diagnostics", "source_reason"}}
-                     for row in bundle["gaps"]]
-    _same(observed_gaps, gaps, "intelligence.freeze")
-    frozen_events = [event for event in archive.events(bundle["job_id"])
-                     if event["sequence"] <= bundle["event_head"]["sequence"]]
-    _same(bundle["gaps"], _project_gaps(frozen_events), "intelligence.freeze")
-    missing = [row["cell_id"] for row in gaps if row["required"] and row["status"] != "present"]
-    _same(bundle["missing_required"], missing, "intelligence.freeze")
-    if bundle["state"] != ("partial" if missing else "completed"):
-        _fail("intelligence.freeze")
+    _verify_frozen_assessment(archive, bundle, plan, semantic.assessment_rows(cleaned, plan))
     return cleaned, scored, stats
 
 

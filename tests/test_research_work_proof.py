@@ -596,7 +596,8 @@ def test_wire_reconstruction_rejects_plausible_but_different_annotation_prompt(c
         verifier.verify_chat("clean.llm_semantic", call, arguments)
 
 
-def full_research_fixture(tmp_path, monkeypatch, *, truncate_document=False):
+def full_research_fixture(tmp_path, monkeypatch, *, truncate_document=False,
+                          unresolved_source=False):
     from test_intelligence_workflow_v2 import answer, intelligence_fixture, semantic
 
     real_post = DeepSeekRequiredClient._post_json
@@ -620,13 +621,19 @@ def full_research_fixture(tmp_path, monkeypatch, *, truncate_document=False):
     monkeypatch.setattr(DeepSeekRequiredClient, "_post_json", real_post)
     calls, lock = [], Lock()
     truncated_source = None
+    search_calls = 0
 
     def post(url, **kwargs):
         import hashlib
 
-        nonlocal truncated_source
+        nonlocal truncated_source, search_calls
         wire = json.loads(kwargs["data"])
         if url.endswith("/v1/tools/search"):
+            with lock:
+                search_calls += 1
+                lose_response = unresolved_source and search_calls > 1
+            if lose_response:
+                raise requests.exceptions.Timeout("Fixture paid search response disappeared")
             key = hashlib.sha256(wire["query"].encode()).hexdigest()
             response = {"results": [{"url": "https://www.reuters.com/fixture/" + key,
                 "title": "TEST_FIXTURE research work " + key, "content": "Discovery text " + key,
@@ -696,6 +703,44 @@ def test_all_five_model_stages_and_source_children_pass_independent_full_replay(
     assert accounting["known_native_attempts"] == len(calls) == summary["call_count"] + len(rejected)
     assert accounting["known_usage"]["total_tokens"] == len(calls) * 50
     assert denied == [] and actual.result.picks == []
+
+
+def test_full_replay_preserves_unresolved_source_gaps(tmp_path, monkeypatch):
+    import main
+    from trading_system.intelligence.archive import Archive
+    from trading_system.llm.intelligence_proof import _verify_frozen_assessment, verify_intelligence_model
+
+    context, root, args, admission, denied, _ = full_research_fixture(
+        tmp_path, monkeypatch, unresolved_source=True)
+    actual = main._daily(args, "yahoo", execution=context)
+    context.assert_complete()
+    result = asdict(actual.result)
+    acquisition = result["raw"]["intelligence"]
+    archive = Archive(root / "intelligence", readonly=True)
+    bundle = archive.bundle(acquisition["bundle"]["bundle_id"])
+    unresolved = [row for row in bundle["coverage"] if row["status"] == "source_unresolved"]
+    assert unresolved and all(row["reason"] == "RECONCILIATION_REQUIRED" for row in unresolved)
+    assert any(row["cell_id"] in bundle["missing_required"] for row in unresolved)
+    assert bundle["state"] == "partial" and bundle["usage"]["unreconciled_attempts"] == 1
+    monkeypatch.setattr(requests, "post", lambda *args, **kwargs: pytest.fail("Proof attempted network"))
+    summary = verify_intelligence_model(root, result, admission)
+    assert summary["all_required_completed"] and summary["search_count"] == 1
+    assert denied == [] and not actual.result.picks
+
+    # A consistent edit to the copied coverage and gap summaries still cannot
+    # substitute an admitted but unrelated successful attempt for the source
+    # receipt which actually forced the terminal gap.
+    changed = deepcopy(bundle)
+    unrelated_ref = next(row["attempt_id"] for row in bundle["attempts"] if row["status"] == "completed")
+    for field in ("coverage", "gaps"):
+        row = next(item for item in changed[field] if item["cell_id"] == unresolved[0]["cell_id"])
+        row["attempt_refs"] = [unrelated_ref]
+        row["source_diagnostics"][-1]["attempt_refs"] = [unrelated_ref]
+    replay = _Replay(root, admission, scene_policy_path=None)
+    snapshot = replay.value("clean.llm_semantic")["acquisition"]
+    with pytest.raises(EvidenceInvalid) as error:
+        _verify_frozen_assessment(archive, changed, snapshot["plan"], snapshot["rounds"][-1]["assessment"])
+    assert error.value.stage == "intelligence.freeze"
 
 
 def failed_work_fixture(context, monkeypatch, *, second_unknown=False):
