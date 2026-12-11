@@ -10,6 +10,7 @@ from unittest.mock import MagicMock
 import pytest
 
 from trading_system.admission_guards import TIGERBOT_NATIVE_PREPARATION_ENV
+from trading_system.agent_evidence import atomic_json
 from tigerbot.scheduler import (
     BEIJING, PROFILE, Native, morning, read_session, tick, tick_lock,
 )
@@ -29,6 +30,7 @@ class NativeFixture:
         self.calls = []
         self.benchmark_date = SESSION
         self.mismatch = False
+        self.verify_unavailable = False
         self.model_mode = "enabled"
         self.corrupt_artifact = False
 
@@ -49,8 +51,15 @@ class NativeFixture:
             return {"operation_ok": True, "run_id": RUN, "status": self.status,
                     "data": {"active": self.active, "error": {"code": "MODEL_REQUIRED_FAILED"}}}
         assert operation in {"receipt", "verify"} and request == {"run_id": RUN}
+        if operation == "verify" and self.verify_unavailable:
+            return {"operation_ok": False, "error": {"code": "RUNNER_TRANSPORT"}}
         run = self.state / "runs" / RUN
-        paths = {"receipt.json": b"{}", "work/reports/\u65e5\u62a5_20261127.html": b"<html>fixture</html>",
+        summary = {"action": "WAIT",
+                   "as_of": {"market_date": SESSION, "benchmark_last_bar": self.benchmark_date,
+                             "admitted_at_utc": "2026-11-27T23:00:00+00:00"},
+                   "disclosures": {"synthetic": False, "execution_mode": "paper", "model_mode": self.model_mode}}
+        paths = {"receipt.json": json.dumps({"summary": summary}).encode(),
+                 "work/reports/\u65e5\u62a5_20261127.html": b"<html>fixture</html>",
                  "work/reports/\u65e5\u62a5_20261127.md": b"# fixture"}
         refs = []
         for relative, body in paths.items():
@@ -58,14 +67,11 @@ class NativeFixture:
             path.parent.mkdir(parents=True, exist_ok=True)
             path.write_bytes(body + b"changed" if relative.endswith(".html") and self.corrupt_artifact else body)
             refs.append({"path": relative, "bytes": len(body), "sha256": hashlib.sha256(body).hexdigest(),
-                         "schema": "fixture"})
+                         "schema": "tiger.receipt.v1" if relative == "receipt.json" else "fixture"})
         receipt_digest = refs[0]["sha256"]
         return {"operation_ok": True, "run_id": RUN, "status": "completed",
                 "verification": {"ok": True, "receipt_sha256": "0" * 64 if operation == "verify" and self.mismatch else receipt_digest},
-                "summary": {"action": "WAIT",
-                            "as_of": {"market_date": SESSION, "benchmark_last_bar": self.benchmark_date,
-                                      "admitted_at_utc": "2026-11-27T23:00:00+00:00"},
-                            "disclosures": {"synthetic": False, "execution_mode": "paper", "model_mode": self.model_mode}},
+                "summary": summary if operation == "receipt" else None,
                 "evidence_refs": refs}
 
 
@@ -148,6 +154,51 @@ def test_completed_commit_waits_for_native_closeout_before_proof(tmp_path):
     assert done["status"] == "succeeded" and done["run_id"] == RUN
     assert done["delivered_before_deadline"] is True
     assert [operation for operation, _ in native.calls] == ["status", "status", "receipt", "verify"]
+
+
+def test_proof_retry_reuses_receipt_digest_after_restart(tmp_path):
+    native = NativeFixture(tmp_path)
+    tick(tmp_path, native, clock=at(0))
+    native.calls.clear()
+    native.status = "completed"
+    native.verify_unavailable = True
+    pending = tick(tmp_path, native, clock=at(110))
+    assert pending["status"] == "needs_reconcile" and pending["proof"] is None
+    assert pending["artifacts"] == {} and pending["summary"] is None
+    assert [operation for operation, _ in native.calls] == ["status", "receipt", "verify"]
+    checkpoint = read_session(tmp_path, Path(SESSION + ".json"))["receipt_checkpoint_sha256"]
+
+    restarted = NativeFixture(tmp_path)
+    restarted.status = "completed"
+    done = tick(tmp_path, restarted, clock=at(121))
+    assert done["status"] == "succeeded" and done["run_id"] == RUN
+    assert done["delivered_before_deadline"] is False
+    assert done["proof"]["receipt_sha256"] == checkpoint
+    assert "receipt_checkpoint_sha256" not in done
+    assert restarted.calls == [("status", {"run_id": RUN, "detail": "cards", "limit": 1}),
+                               ("verify", {"run_id": RUN})]
+
+
+def test_tampered_receipt_checkpoint_requires_new_receipt_and_fresh_verify(tmp_path):
+    native = NativeFixture(tmp_path)
+    tick(tmp_path, native, clock=at(0))
+    path = Path(SESSION + ".json")
+    item = read_session(tmp_path, path)
+    item["receipt_checkpoint_sha256"] = "5" * 64
+    atomic_json(tmp_path, "sessions/" + path.name, item)
+
+    native.status = "completed"
+    native.calls.clear()
+    failed = tick(tmp_path, native, clock=at(110))
+    assert failed["status"] == "needs_reconcile" and failed["artifacts"] == {}
+    assert "receipt_checkpoint_sha256" not in read_session(tmp_path, path)
+    assert [operation for operation, _ in native.calls] == ["status", "verify"]
+
+    native.calls.clear()
+    recovered = tick(tmp_path, native, clock=at(115))
+    assert recovered["status"] == "succeeded"
+    assert recovered["proof"]["receipt_sha256"] != "5" * 64
+    assert [operation for operation, _ in native.calls] == ["status", "receipt", "verify"]
 
 
 def test_unknown_admission_is_never_replayed_outside_start_window(tmp_path):

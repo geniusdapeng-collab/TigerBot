@@ -596,7 +596,7 @@ def test_wire_reconstruction_rejects_plausible_but_different_annotation_prompt(c
         verifier.verify_chat("clean.llm_semantic", call, arguments)
 
 
-def full_research_fixture(tmp_path, monkeypatch):
+def full_research_fixture(tmp_path, monkeypatch, *, truncate_document=False):
     from test_intelligence_workflow_v2 import answer, intelligence_fixture, semantic
 
     real_post = DeepSeekRequiredClient._post_json
@@ -619,10 +619,12 @@ def full_research_fixture(tmp_path, monkeypatch):
         clock=lambda: context.admitted_at.timestamp())
     monkeypatch.setattr(DeepSeekRequiredClient, "_post_json", real_post)
     calls, lock = [], Lock()
+    truncated_source = None
 
     def post(url, **kwargs):
         import hashlib
 
+        nonlocal truncated_source
         wire = json.loads(kwargs["data"])
         if url.endswith("/v1/tools/search"):
             key = hashlib.sha256(wire["query"].encode()).hexdigest()
@@ -634,7 +636,14 @@ def full_research_fixture(tmp_path, monkeypatch):
             content = wire["messages"][1]["content"]
             schema = json.loads(content.split("\nJSON schema:\n", 1)[1].split("\nJSON field guidance:\n", 1)[0])
             payload = json.loads(content.split("\n", 1)[1].split("\nJSON schema:\n", 1)[0])
+            truncated = False
             if payload.get("phase") == "extract":
+                if truncate_document:
+                    source_id = payload["source"]["id"]
+                    with lock:
+                        if truncated_source is None:
+                            truncated_source = source_id
+                        truncated = source_id == truncated_source
                 extracted = annotation()
                 extracted.update(events=[], subjects=[], evidence_spans=[], event_records=[], claims=[],
                     summary_zh="TEST_FIXTURE：原件没有可核验的产业链事实。")
@@ -650,7 +659,11 @@ def full_research_fixture(tmp_path, monkeypatch):
             with lock:
                 identifier = "full-research-fixture-" + str(len(calls) + 1)
                 calls.append((stage, url))
-            response = native(json.dumps(value, ensure_ascii=False), identifier)
+            if truncated:
+                response = native("{truncated assistant content", identifier)
+                response["choices"][0]["finish_reason"] = "length"
+            else:
+                response = native(json.dumps(value, ensure_ascii=False), identifier)
         value = Response(response)
         value.url, value.history = url, []
         return value
@@ -659,11 +672,14 @@ def full_research_fixture(tmp_path, monkeypatch):
     return context, root, args, admission, denied, calls
 
 
-def test_all_five_model_stages_and_source_children_pass_independent_full_replay(tmp_path, monkeypatch):
+@pytest.mark.parametrize("truncate_document", [False, True])
+def test_all_five_model_stages_and_source_children_pass_independent_full_replay(
+        tmp_path, monkeypatch, truncate_document):
     import main
     from trading_system.llm.intelligence_proof import verify_intelligence_model
 
-    context, root, args, admission, denied, calls = full_research_fixture(tmp_path, monkeypatch)
+    context, root, args, admission, denied, calls = full_research_fixture(
+        tmp_path, monkeypatch, truncate_document=truncate_document)
     actual = main._daily(args, "yahoo", execution=context)
     context.assert_complete()
     atomic_json(root, "TEST_FIXTURE-result.json", asdict(actual.result), exclusive=True)
@@ -673,9 +689,12 @@ def test_all_five_model_stages_and_source_children_pass_independent_full_replay(
     assert summary["all_required_completed"] and all(summary["stage_counts"].values())
     accounting = summary["chat_accounting"]
     assert accounting["unknown_attempts"] == 0
-    assert accounting["known_native_attempts"] == summary["call_count"]
-    assert accounting["known_usage"]["total_tokens"] == summary["call_count"] * 50
-    assert len(calls) == summary["call_count"]
+    rejected = [attempt for attempt in accounting["observed_attempts"] if attempt["diagnostic"]]
+    assert [attempt["diagnostic"]["code"] for attempt in rejected] == (
+        ["MODEL_OUTPUT_TRUNCATED"] * 2 if truncate_document else [])
+    assert accounting["format_reanswers"] == int(truncate_document)
+    assert accounting["known_native_attempts"] == len(calls) == summary["call_count"] + len(rejected)
+    assert accounting["known_usage"]["total_tokens"] == len(calls) * 50
     assert denied == [] and actual.result.picks == []
 
 
@@ -1009,24 +1028,39 @@ def test_coherently_changed_report_run_id_cannot_relabel_its_admission():
         verify_report_identity({"run_id": "another-run"}, {"run_id": "another-run"}, admission)
 
 
-def test_one_truncated_document_does_not_block_the_other_documents(observed, monkeypatch):
+@pytest.mark.parametrize(("truncated_phase", "retry_already_used"), [
+    ("extract", False), ("document_review", False), ("extract", True),
+])
+def test_one_truncated_document_does_not_block_the_other_documents(
+        observed, monkeypatch, truncated_phase, retry_already_used):
+    if retry_already_used:
+        from trading_system.research_work import _POLICY
+        monkeypatch.setitem(_POLICY, "document_workers", 1)
     admission, policy, acquisition, client = prepare_proof_context(observed)
     docs = [raw("source-1"), raw("source-2")]
-    sent = []
+    sent, lock = [], Lock()
+    truncated_source = "source-1"
 
     def post(url, **kwargs):
+        nonlocal truncated_source
         wire = json.loads(kwargs["data"])
         user = wire["messages"][-1]["content"].split("\nJSON schema:\n", 1)[0]
         payload = json.loads(user.split("\n", 1)[1])
-        sent.append(payload["source"]["id"])
-        if payload["phase"] == "extract" and payload["source"]["id"] == "source-1":
-            value = native("{truncated assistant content", "mixed-truncated-" + str(len(sent)))
+        source_id, phase = payload["source"]["id"], payload["phase"]
+        with lock:
+            sent.append((source_id, phase))
+            ordinal = len(sent)
+            if retry_already_used and ordinal == 1:
+                truncated_source = next(doc.doc_id for doc in docs if doc.doc_id != source_id)
+        if source_id == truncated_source and phase == truncated_phase:
+            value = native("{truncated assistant content", f"mixed-truncated-{ordinal}")
             value["choices"][0]["finish_reason"] = "length"
-        elif payload["phase"] == "extract":
-            value = {"annotation": annotation()}
+        elif retry_already_used and ordinal == 1:
+            value = native("{invalid assistant JSON", "mixed-retried-first")
         else:
-            value = review()
-        response = Response(native(json.dumps(value, ensure_ascii=False), "mixed-ok-" + str(len(sent))))
+            answer = {"annotation": annotation()} if phase == "extract" else review()
+            value = native(json.dumps(answer, ensure_ascii=False), f"mixed-ok-{ordinal}")
+        response = Response(value)
         response.url, response.history = url, []
         return response
 
@@ -1034,8 +1068,36 @@ def test_one_truncated_document_does_not_block_the_other_documents(observed, mon
     with observed.step("clean.llm_semantic", {"TEST_FIXTURE": "one truncated filing"}) as scope:
         cleaned = clean_round(client, docs, acquisition=acquisition)
         scope.output({"documents": cleaned})
-    assert [document.raw.doc_id for document in cleaned] == ["source-2"]
-    assert sent.count("source-1") == 2 and sent.count("source-2") == 2
+        joins = deepcopy(scope.io_calls)
+    intact_source = next(doc.doc_id for doc in docs if doc.doc_id != truncated_source)
+    assert [document.raw.doc_id for document in cleaned] == [intact_source]
+    truncation_count = 1 if retry_already_used else 2
+    assert sent.count((truncated_source, truncated_phase)) == truncation_count
+    assert sent.count((intact_source, "extract")) == 1 + int(retry_already_used)
+    assert sent.count((intact_source, "document_review")) == 1
     replay = FixtureReplay(observed, admission, policy)
-    result = partial_work_accounting(replay)
-    assert result["format_reanswers"] == 1 and result["semantics_state"] == "unverified"
+    monkeypatch.setattr(requests, "post", lambda *args, **kwargs: pytest.fail("Proof attempted network"))
+    verifier = ResearchWorkProof(replay)
+    proof_context = validation_context(SimpleNamespace(acquisition=acquisition))
+    cursor, replayed = 0, []
+    for raw_document in docs:
+        document, consumed = verifier.verify_document(
+            raw_document, joins[cursor:], validation_context=proof_context, return_count=True)
+        cursor += consumed
+        if document is not None:
+            replayed.append(asdict(document))
+    assert replayed == [asdict(document) for document in cleaned]
+    assert cursor == len(joins)
+    dispositions = verifier.store.document_dispositions()["documents"]
+    assert dispositions[truncated_source]["state"] == "unverifiable"
+    assert dispositions[intact_source]["state"] == "eligible"
+    rejected_attempts = [item for item in replay.chat_observations if item["diagnostic"]]
+    assert sorted((item["diagnostic"]["code"], item["diagnostic"]["json_stage"])
+                  for item in rejected_attempts) == (
+        [("INVALID_RESPONSE_JSON", "assistant_content"), ("MODEL_OUTPUT_TRUNCATED", "http_envelope")]
+        if retry_already_used else [("MODEL_OUTPUT_TRUNCATED", "http_envelope")] * 2)
+    assert replay.counts["clean.llm_semantic"] == len(sent) - 2
+    summary = verifier.assert_complete()
+    assert summary["verified_units"] == 4 and summary["document_count"] == 2
+    assert summary["native_count"] == len(sent) and summary["format_reanswers"] == 1
+    assert summary["known_usage"]["total_tokens"] == 50 * len(sent)

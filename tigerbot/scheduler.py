@@ -164,20 +164,37 @@ def native_code(response, default):
 def publish(root, native, item, now):
     run_id = item["run_id"]
     request = {"run_id": run_id}
-    receipt = native.call("receipt", request)
+    session_path = f"sessions/{item['session']}.json"
     try:
-        if (not receipt["operation_ok"] or receipt["status"] != "completed"
-                or receipt["run_id"] != run_id or receipt["verification"]["ok"] is not True):
-            raise ValueError("Native receipt incomplete")
+        receipt_sha = item.get("receipt_checkpoint_sha256")
+        if not isinstance(receipt_sha, str) or not re.fullmatch(r"[a-f0-9]{64}", receipt_sha):
+            receipt = native.call("receipt", request)
+            if (not receipt["operation_ok"] or receipt["status"] != "completed"
+                    or receipt["run_id"] != run_id or receipt["verification"]["ok"] is not True):
+                raise ValueError("Native receipt incomplete")
+            receipt_sha = receipt["verification"]["receipt_sha256"]
+            if not re.fullmatch(r"[a-f0-9]{64}", receipt_sha):
+                raise ValueError("Invalid native receipt digest")
+            # A retry can skip receipt retrieval but must obtain a fresh independent proof.
+            item["receipt_checkpoint_sha256"] = receipt_sha
+            atomic_json(root, session_path, item)
         verify = native.call("verify", request)
         if (not verify["operation_ok"] or verify["status"] != "completed"
                 or verify["run_id"] != run_id or verify["verification"]["ok"] is not True):
             raise ValueError("Native verification incomplete")
-        proof = receipt["verification"]
-        receipt_sha = proof["receipt_sha256"]
-        if not re.fullmatch(r"[a-f0-9]{64}", receipt_sha) or receipt_sha != verify["verification"]["receipt_sha256"]:
+        proof = verify["verification"]
+        if receipt_sha != proof["receipt_sha256"]:
+            item.pop("receipt_checkpoint_sha256")
+            atomic_json(root, session_path, item)
             raise ValueError("Independent receipt digests differ")
-        summary = receipt["summary"]
+        refs = {ref["path"]: ref for ref in verify["evidence_refs"]}
+        native_root = native.state / "runs" / run_id
+        receipt_ref = refs["receipt.json"]
+        if (type(receipt_ref["bytes"]) is not int or not 0 < receipt_ref["bytes"] <= ARTIFACT_BYTES
+                or receipt_ref["sha256"] != receipt_sha):
+            raise ValueError("Receipt artifact digest or size differs")
+        receipt_bytes = verify_ref(native_root, receipt_ref, schema="tiger.receipt.v1")
+        summary = strict_json(receipt_bytes)["summary"]
         as_of = summary["as_of"]
         admitted = datetime.fromisoformat(as_of["admitted_at_utc"])
         due = datetime.fromisoformat(item["due_at"])
@@ -192,22 +209,19 @@ def publish(root, native, item, now):
         compact = as_of["market_date"].replace("-", "")
         wanted = {"report.html": f"work/reports/日报_{compact}.html",
                   "report.md": f"work/reports/日报_{compact}.md", "receipt.json": "receipt.json"}
-        refs = {ref["path"]: ref for ref in receipt["evidence_refs"]}
-        native_root = native.state / "runs" / run_id
         artifacts = {}
         for name, relative in wanted.items():
             ref = refs[relative]
             if type(ref["bytes"]) is not int or not 0 < ref["bytes"] <= ARTIFACT_BYTES:
                 raise ValueError("Artifact is outside the supported size range")
-            content = verify_ref(native_root, ref)
-            if name == "receipt.json" and ref["sha256"] != receipt_sha:
-                raise ValueError("Receipt artifact digest differs")
+            content = receipt_bytes if name == "receipt.json" else verify_ref(native_root, ref)
             atomic_bytes(root, f"artifacts/{item['session']}/{name}", content)
             artifacts[name] = {"sha256": ref["sha256"], "bytes": ref["bytes"]}
     except (OSError, ValueError, KeyError, TypeError, OverflowError):
         return record(root, item, now(), "needs_reconcile", "PROOF_NOT_VERIFIED",
                       "Tiger 已返回完成状态，正在等待独立验真及日报完整性核对。")
     finished = now()
+    item.pop("receipt_checkpoint_sha256")
     item.update(summary=summary, proof=proof, artifacts=artifacts,
                 delivered_before_deadline=finished < deadline)
     return record(root, item, finished, "succeeded")
