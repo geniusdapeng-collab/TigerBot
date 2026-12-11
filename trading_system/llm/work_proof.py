@@ -961,7 +961,7 @@ def verify_clean(replay, registry, archive, bundle, frontier, plan, snapshots, p
     from ..research_relations import validate_research_events
     from ..search.credibility import scoring_docs
     from ..search.event_identity import STRUCTURED_EVENT_CONTRACT
-    from .intelligence_proof import _normalized_assessment, _project_gaps
+    from .intelligence_proof import _verify_frozen_assessment
 
     stage = "clean.llm_semantic"
     verifier = work_proof(replay)
@@ -1021,21 +1021,7 @@ def verify_clean(replay, registry, archive, bundle, frontier, plan, snapshots, p
     _same(replay.value("clean.cross_validate"), {"documents": cleaned, "scoring_documents": scored, "stats": stats}, "clean.cross_validate")
     _same(replay.inputs["intelligence.freeze"], {"frontier_hash": frontier["manifest_sha256"],
         "documents": cleaned, "stats": stats}, "intelligence.freeze")
-    assessment = _normalized_assessment(assessment_rows(cleaned, plan))
-    _same(bundle["claims"], assessment["claims"], "intelligence.freeze")
-    _same(bundle["coverage"], assessment["coverage"], "intelligence.freeze")
-    gaps = [{**row, "reason": row.get("reason", "DETERMINISTIC_ASSESSMENT"), "required": cell["required"]}
-            for row, cell in zip(assessment["coverage"], plan["coverage_cells"], strict=True)]
-    observed = [{key: value for key, value in row.items() if key not in {"source_diagnostics", "source_reason"}}
-                for row in bundle["gaps"]]
-    _same(observed, gaps, "intelligence.freeze")
-    events = [event for event in archive.events(bundle["job_id"])
-              if event["sequence"] <= bundle["event_head"]["sequence"]]
-    _same(bundle["gaps"], _project_gaps(events), "intelligence.freeze")
-    missing = [row["cell_id"] for row in gaps if row["required"] and row["status"] != "present"]
-    _same(bundle["missing_required"], missing, "intelligence.freeze")
-    if bundle["state"] != ("partial" if missing else "completed"):
-        _fail("intelligence.freeze")
+    _verify_frozen_assessment(archive, bundle, plan, assessment_rows(cleaned, plan))
     verifier.verify_snapshot(replay.value("intelligence.freeze")["research_snapshot"], docs=cleaned,
         frontier=frontier, bundle=bundle, source_registry=registry.public_manifest())
     return cleaned, scored, stats
