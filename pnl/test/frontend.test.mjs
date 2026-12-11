@@ -5,6 +5,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { runInNewContext } from 'node:vm';
 import { createPnlServer } from '../server.mjs';
+import { renderDecisionReport } from '../lib/decision-report.mjs';
 import { digest } from '../lib/schema.mjs';
 import { instructionFixture, modelResearchFixture } from './model-fixture.mjs';
 
@@ -323,12 +324,20 @@ test('old deep links reveal the correct parent panel and stock selection reveals
 
 const reportMetadata = (tag, marketDate = '2026-01-02') =>
   ({ report: { runId: `run-${tag.repeat(32)}`, marketDate, sha256: tag.repeat(64) } });
-const reportSizeMessage = (frame, height, origin = 'null') =>
-  ({ source: frame.contentWindow, origin, data: { type: 'tiger-decision-report-height', height } });
+const reportSizeMessage = (frame, height, runId, origin = 'null') =>
+  ({ source: frame.contentWindow, origin, data: { type: 'tiger-decision-report-height', height, runId } });
+
+async function fullReportPage(t, { records = 0, ...options } = {}) {
+  const site = await api(t, { records });
+  const metadata = reportMetadata('a');
+  await site.researchLedger.append(intelligenceResearchFixture({ runId: metadata.report.runId }));
+  const data = await site.read();
+  return { site, data, metadata, view: await page(data, { ...options, metadata }) };
+}
 
 test('the complete decision report replaces only the overview summary after the matching sandboxed frame reports its height', async t => {
-  const { data } = await api(t, { records: 1, research: true });
-  const view = await page(data, { width: 390, hash: '#account', metadata: reportMetadata('a') });
+  const { metadata, view } = await fullReportPage(t, { records: 1, width: 390, hash: '#account' });
+  const { runId } = metadata.report;
   const fallback = view.byId('decision-report-fallback');
   assert.equal(view.byId('decision-report-frame'), null);
   assert.equal(view.byId('main-panel-account').hidden, false);
@@ -341,26 +350,27 @@ test('the complete decision report replaces only the overview summary after the 
   assert.equal(frame.getAttribute('referrerpolicy'), 'no-referrer');
   assert.equal(frame.getAttribute('aria-hidden'), 'true');
   assert.equal(fallback.hidden, false);
-  assert.match(view.byId('legacy-flow').textContent, /报告已发布/);
+  assert.match(view.byId('legacy-flow').textContent, /研究摘要已发布/);
   assert.match(view.byId('decision-report-status').textContent, /读取/);
   const direct = view.byId('decision-report').querySelector('a');
   assert.equal(direct.getAttribute('href'), '/api/public/decision-report');
   assert.equal(direct.getAttribute('target'), '_blank');
   for (const message of [
-    { ...reportSizeMessage(frame, 2100), source: {} },
-    reportSizeMessage(frame, 2100, 'https://example.com'),
-    reportSizeMessage(frame, '2100'),
-    reportSizeMessage(frame, Infinity),
-    reportSizeMessage(frame, 200001),
+    { ...reportSizeMessage(frame, 2100, runId), source: {} },
+    reportSizeMessage(frame, 2100, runId, 'https://example.com'),
+    reportSizeMessage(frame, 2100),
+    reportSizeMessage(frame, '2100', runId),
+    reportSizeMessage(frame, Infinity, runId),
+    reportSizeMessage(frame, 200001, runId),
   ]) view.message(message);
   assert.equal(frame.getAttribute('height'), '1');
   assert.equal(fallback.hidden, false);
-  view.message(reportSizeMessage(frame, 2100.2));
+  view.message(reportSizeMessage(frame, 2100.2, runId));
   assert.equal(frame.getAttribute('height'), '2101');
   assert.equal(frame.hasAttribute('aria-hidden'), false);
   assert.equal(fallback.hidden, true);
   assert.match(view.byId('decision-report-status').textContent, /2026-01-02/);
-  view.message(reportSizeMessage(frame, 840));
+  view.message(reportSizeMessage(frame, 840, runId));
   assert.equal(frame.getAttribute('height'), '840');
   view.byId('research-tab-history').click();
   assert.equal(view.byId('research-panel-history').hidden, false);
@@ -371,11 +381,9 @@ test('the complete decision report replaces only the overview summary after the 
 });
 
 test('refreshed metadata replaces the old frame, stale messages are ignored, and absent reports restore the summary', async t => {
-  const { data } = await api(t, { research: true });
-  const first = reportMetadata('a');
-  const view = await page(data, { metadata: first });
+  const { site, data, metadata: first, view } = await fullReportPage(t);
   const oldFrame = view.byId('decision-report-frame');
-  view.message(reportSizeMessage(oldFrame, 2100));
+  view.message(reportSizeMessage(oldFrame, 2100, first.report.runId));
   await view.reload(data, first);
   assert.equal(view.byId('decision-report-frame'), oldFrame);
   await view.reload(data, new Error('synthetic metadata transport failure'));
@@ -383,16 +391,22 @@ test('refreshed metadata replaces the old frame, stale messages are ignored, and
   assert.equal(view.byId('decision-report-fallback').hidden, true);
   await view.reload(data, reportMetadata('b', '2026-02-30'));
   assert.equal(view.byId('decision-report-frame'), oldFrame);
-  await view.reload(data, reportMetadata('b', '2026-01-03'));
+  const second = reportMetadata('b', '2026-01-05');
+  await site.researchLedger.append(intelligenceResearchFixture({
+    runId: second.report.runId, asOf: '2026-01-05T21:00:00Z', dataAsOf: second.report.marketDate,
+    idempotencyKey: 'intelligence-frontend-later-market-date', executionDecisions: [],
+  }));
+  const next = await site.read();
+  await view.reload(next, second);
   const current = view.byId('decision-report-frame');
   assert.notEqual(current, oldFrame);
-  view.message(reportSizeMessage(oldFrame, 3999));
+  view.message(reportSizeMessage(oldFrame, 3999, first.report.runId));
   assert.equal(current.getAttribute('height'), '1');
   assert.equal(view.byId('decision-report-fallback').hidden, false);
-  view.message(reportSizeMessage(current, 2500));
+  view.message(reportSizeMessage(current, 2500, second.report.runId));
   assert.equal(view.byId('decision-report-fallback').hidden, true);
-  assert.match(view.byId('decision-report-status').textContent, /2026-01-03/);
-  await view.reload(data, { report: null });
+  assert.match(view.byId('decision-report-status').textContent, /2026-01-05/);
+  await view.reload(next, { report: null });
   assert.equal(view.byId('decision-report-frame'), null);
   assert.equal(view.byId('decision-report').hidden, true);
   assert.equal(view.byId('decision-report-fallback').hidden, false);
@@ -400,8 +414,7 @@ test('refreshed metadata replaces the old frame, stale messages are ignored, and
 });
 
 test('when the embedded report does not respond, the summary and separate reading link stay usable', async t => {
-  const { data } = await api(t, { research: true });
-  const view = await page(data, { metadata: reportMetadata('a') });
+  const { data, metadata, view } = await fullReportPage(t);
   assert.ok(view.byId('decision-report-frame'));
   view.expireTimer(15000);
   assert.equal(view.byId('decision-report-frame'), null);
@@ -411,8 +424,59 @@ test('when the embedded report does not respond, the summary and separate readin
   await view.reload(data);
   const frame = view.byId('decision-report-frame');
   assert.ok(frame);
-  view.message(reportSizeMessage(frame, 1600));
+  view.message(reportSizeMessage(frame, 1600, metadata.report.runId));
   assert.equal(view.byId('decision-report-fallback').hidden, true);
+});
+
+test('a previous full report cannot hide an independently published summary for a newer run', async t => {
+  const { site, metadata: first, view } = await fullReportPage(t);
+  const oldFrame = view.byId('decision-report-frame');
+  assert.ok(oldFrame);
+  view.message(reportSizeMessage(oldFrame, 1800, first.report.runId));
+  assert.equal(view.byId('decision-report-fallback').hidden, true);
+
+  const second = reportMetadata('b', first.report.marketDate);
+  const summary = 'TEST FIXTURE: NEW VERIFIED SUMMARY';
+  await site.researchLedger.append(intelligenceResearchFixture({
+    runId: second.report.runId, asOf: '2026-01-05T21:00:00Z',
+    idempotencyKey: 'intelligence-frontend-test-same-market-date', summary,
+  }));
+  const next = await site.read();
+  await view.reload(next, first);
+  assert.equal(Boolean(view.byId('decision-report-frame')), false);
+  assert.equal(view.byId('decision-report-fallback').hidden, false);
+  assert.match(view.byId('instruction-summary').textContent, /NEW VERIFIED SUMMARY/);
+  assert.match(view.byId('decision-report-status').textContent, /2026-01-02/);
+  assert.ok(view.byId('decision-report').querySelector('a'));
+
+  await view.reload(next, second);
+  const current = view.byId('decision-report-frame');
+  assert.ok(current);
+  assert.notEqual(current, oldFrame);
+  view.message(reportSizeMessage(current, 2200, first.report.runId));
+  assert.equal(view.byId('decision-report-fallback').hidden, false);
+  view.message(reportSizeMessage(current, 2200, second.report.runId));
+  assert.equal(view.byId('decision-report-fallback').hidden, true);
+});
+
+test('the sandboxed report announces the identity bound to the rendered edition', () => {
+  const { runId, marketDate } = reportMetadata('a').report;
+  const rawReport = '<head><style>body{margin:0}</style></head><div id="tab-daily">'
+    + '<div id="daily-pane-today">Fixture</div><div id="daily-pane-stock"></div><div id="daily-pane-history"></div>'
+    + '</div><div id="tab-sim"></div>';
+  const { body } = renderDecisionReport(Buffer.from(rawReport), null, marketDate, marketDate, runId);
+  const scriptText = body.toString('utf8').match(/<script>([\s\S]*)<\/script>/)[1];
+  assert.match(scriptText, new RegExp('"runId":"' + runId + '"'));
+  assert.match(scriptText, /postMessage\(\{type:'tiger-decision-report-height',height,runId:dailyHistory.runId\}/);
+});
+
+test('the reason a study did not publish is visible even with no complete report to link', async t => {
+  const { data } = await api(t);
+  const view = await page({ ...data, dailyResearchStatus: { reportDate: '2026-01-03', code: 'WINDOW_MISSED' } });
+  const notice = view.byId('daily-run-notice');
+  assert.equal(Boolean(notice.closest('[hidden]')), false);
+  assert.match(notice.textContent, /2026-01-03.*已错过研究窗口/);
+  assert.equal(view.byId('decision-report').hidden, true);
 });
 
 test('account history expansion and seven-day range use real observations without discarding the full ledger', async t => {

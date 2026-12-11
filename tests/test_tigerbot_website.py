@@ -19,6 +19,7 @@ RUN_ID = "run-" + "7" * 32
 SESSION = "2026-11-27"
 KEY = f"tigerbot-us-public-research-{SESSION}"
 REPORT_PATH = f"/api/v1/research/decision-report/{KEY}"
+PUBLIC_REPORT = "/api/public/decision-report"
 REPORT_META = "/api/public/decision-report/meta"
 REPORT = ("<!doctype html><html><head><meta charset='utf-8'><title>晨报</title>"
           "<style>.card{padding:1rem}</style></head><body><div id='tab-daily'>"
@@ -86,6 +87,7 @@ class Site:
         self.bodies = []
         self.dashboard_visible = True
         self.dashboard_mutation = {}
+        self.dashboard_additional = []
         self.private_status = 200
         self.drop_post = False
         self.commit_post = True
@@ -98,7 +100,7 @@ class Site:
         self.report_public_override = None
 
     def summary_methods(self):
-        return [method for method, path, _ in self.calls if path not in {REPORT_PATH, REPORT_META}]
+        return [method for method, path, _ in self.calls if path not in {REPORT_PATH, PUBLIC_REPORT, REPORT_META}]
 
     def __call__(self, method, path, headers, body):
         self.calls.append((method, path, headers))
@@ -110,7 +112,10 @@ class Site:
             public["model"]["response_count"] = len(set(public["model"].pop("response_ids")))
             public.update(sequence=1, hash=self.receipt["hash"])
             public.update(self.dashboard_mutation)
-            return 200, {"research": {"latest": None, "history": [public]}}
+            return 200, {"research": {"latest": None, "history": [public, *self.dashboard_additional]}}
+        if path == PUBLIC_REPORT:
+            assert method == "HEAD" and "Authorization" not in headers and body is None
+            return 200, {"html": True}
         if path == REPORT_META:
             assert method == "GET" and "Authorization" not in headers and body is None
             metadata = self.report_public_override or self.report
@@ -165,6 +170,7 @@ def test_publishes_only_verified_v3_fields_with_private_and_anonymous_readbacks(
         ("GET", f"/api/v1/research/receipts/{KEY}"), ("POST", "/api/v1/research"),
         ("GET", f"/api/v1/research/receipts/{KEY}"), ("GET", "/api/public/dashboard"),
         ("GET", REPORT_PATH), ("PUT", REPORT_PATH), ("GET", REPORT_PATH), ("GET", REPORT_META),
+        ("HEAD", PUBLIC_REPORT),
     ]
     assert result["status"] == "published_and_verified"
     assert result["run_id"] == RUN_ID and result["public_url"] == "https://tigerpnl.com"
@@ -308,6 +314,40 @@ def test_unknown_absent_write_retries_exact_body_and_key(verified_session):
     assert site.summary_methods() == ["GET", "POST", "GET", "GET", "POST", "GET", "GET"]
 
 
+@pytest.mark.parametrize("error,expected", [
+    ("AS_OF_NOT_INCREASING", "PUBLICATION_SUPERSEDED"),
+    ("IDEMPOTENCY_CONFLICT", "PUBLICATION_PAYLOAD_REJECTED"),
+    ("UNRELATED_CONFLICT", "PUBLICATION_PAYLOAD_REJECTED"),
+])
+def test_only_exact_monotonic_rejection_can_defer_unpublished_old_report(verified_session, error, expected):
+    root, item, _, _ = verified_session
+    site = Site()
+
+    def transport(method, path, headers, body):
+        if method == "POST":
+            assert path == "/api/v1/research" and headers["Idempotency-Key"] == KEY
+            site.calls.append((method, path, headers))
+            return 409, {"error": {"code": error}}
+        return site(method, path, headers, body)
+
+    result = website.publish_session(root, item, TEST_RESEARCH_CREDENTIAL, transport=transport)
+    assert result == {"status": "blocked", "code": expected}
+    assert site.summary_methods() == ["GET", "POST", "GET"]
+
+
+def test_local_io_interruption_does_not_classify_old_report_as_permanently_blocked(verified_session, monkeypatch):
+    root, item, _, _ = verified_session
+
+    def interrupted(*args, **kwargs):
+        raise OSError("fixture local input unavailable")
+
+    monkeypatch.setattr(website, "read_bytes", interrupted)
+    site = Site()
+    assert website.publish_session(root, item, TEST_RESEARCH_CREDENTIAL, transport=site) == {
+        "status": "needs_reconcile", "code": "PUBLICATION_EVIDENCE_UNAVAILABLE"}
+    assert not site.calls
+
+
 @pytest.mark.parametrize("changed", ["runId", "receiptHash", "hash", "summary"])
 def test_public_mismatch_cannot_be_marked_delivered(verified_session, changed):
     root, item, _, _ = verified_session
@@ -343,6 +383,24 @@ def test_report_timeout_and_public_lag_resume_without_replaying_committed_data(v
     assert len(site.bodies) == 1 and site.report_bodies == [REPORT, REPORT]
 
 
+def test_publisher_waits_for_rendered_report_then_uses_same_committed_bytes(verified_session):
+    root, item, _, _ = verified_session
+    site = Site()
+    head = [(503, {}), (200, {"html": False}), (200, {"html": True})]
+
+    def transport(method, path, headers, body):
+        if path == PUBLIC_REPORT:
+            assert method == "HEAD" and "Authorization" not in headers and body is None
+            return head.pop(0)
+        return site(method, path, headers, body)
+
+    for _ in range(2):
+        assert website.publish_session(root, item, TEST_RESEARCH_CREDENTIAL, transport=transport) == {
+            "status": "needs_reconcile", "code": "PUBLICATION_REPORT_BODY_UNAVAILABLE"}
+    assert website.publish_session(root, item, TEST_RESEARCH_CREDENTIAL, transport=transport)["status"] == "published_and_verified"
+    assert not head and len(site.bodies) == len(site.report_bodies) == 1
+
+
 def test_same_market_date_public_mismatch_cannot_be_marked_delivered(verified_session):
     root, item, _, _ = verified_session
     site = Site()
@@ -352,6 +410,17 @@ def test_same_market_date_public_mismatch_cannot_be_marked_delivered(verified_se
     assert result == {"status": "needs_reconcile", "code": "PUBLICATION_REPORT_PUBLIC_READBACK_MISSING"}
     site.report_public_override["marketDate"] = "2026-11-30"
     assert website.publish_session(root, item, TEST_RESEARCH_CREDENTIAL, transport=site)["report"]["sha256"] == REPORT_HASH
+    assert site.report_bodies == [REPORT]
+
+
+def test_later_public_sequence_can_supersede_an_older_report_on_same_market_date(verified_session):
+    root, item, _, _ = verified_session
+    site = Site()
+    newer = "run-" + "1" * 32
+    site.report_public_override = {"runId": newer, "marketDate": SESSION, "sha256": "a" * 64}
+    site.dashboard_additional = [{"runId": newer, "dataAsOf": SESSION, "sequence": 2}]
+    result = website.publish_session(root, item, TEST_RESEARCH_CREDENTIAL, transport=site)
+    assert result["status"] == "published_and_verified" and result["report"]["sha256"] == REPORT_HASH
     assert site.report_bodies == [REPORT]
 
 
@@ -369,7 +438,7 @@ def test_already_committed_legacy_summary_can_be_reconciled_without_html_write(v
     assert [call[0] for call in site.calls] == ["GET", "GET"]
 
 
-def test_bot_publishes_to_the_real_pnl_http_handler_and_verifies_redacted_dashboard(verified_session):
+def test_bot_publishes_to_the_real_pnl_http_handler_and_verifies_redacted_dashboard(verified_session, monkeypatch):
     root, item, _, _ = verified_session
     program = """
 import { createPnlServer } from './pnl/server.mjs';
@@ -395,11 +464,16 @@ process.stdin.once('end', () => app.close());
                     response = connection.getresponse()
                     return response.status, json.load(response)
 
-            first = website.publish_session(root, item, TEST_RESEARCH_CREDENTIAL, transport=transport)
+            def loopback(host, timeout):
+                assert host == "tigerpnl.com"
+                return HTTPConnection("127.0.0.1", port, timeout=timeout)
+
+            monkeypatch.setattr(website, "HTTPSConnection", loopback)
+            first = website.publish_session(root, item, TEST_RESEARCH_CREDENTIAL)
             assert first["status"] == "published_and_verified", first
             assert first["report"] == {"status": "published", "runId": RUN_ID,
                                        "marketDate": SESSION, "sha256": REPORT_HASH}
-            second = website.publish_session(root, item, TEST_RESEARCH_CREDENTIAL, transport=transport)
+            second = website.publish_session(root, item, TEST_RESEARCH_CREDENTIAL)
             assert second["record_sha256"] == first["record_sha256"]
             status, dashboard = transport("GET", "/api/public/dashboard", {}, None)
             assert status == 200 and dashboard["records"] == [] and len(dashboard["research"]["history"]) == 1

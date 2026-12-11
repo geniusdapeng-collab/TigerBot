@@ -18,7 +18,8 @@ SITE = "https://tigerpnl.com"
 _HOST = "tigerpnl.com"
 _RESEARCH = "/api/v1/research"
 _DASHBOARD = "/api/public/dashboard"
-_REPORT_META = "/api/public/decision-report/meta"
+_PUBLIC_REPORT = "/api/public/decision-report"
+_REPORT_META = _PUBLIC_REPORT + "/meta"
 _MAX_RECORD_BYTES = 1024 * 1024
 _MAX_REPORT_BYTES = 4 * 1024 * 1024
 _MAX_DASHBOARD_BYTES = 32 * 1024 * 1024
@@ -187,6 +188,10 @@ def _request(method, path, headers, body=None):
         conn.request(method, path, body, {"Accept": "application/json", **headers})
         with conn.getresponse() as response:
             content_type = response.getheader("Content-Type", "").split(";", 1)[0].strip().lower()
+            if method == "HEAD" and path == _PUBLIC_REPORT:
+                html = (content_type == "text/html" and
+                        re.fullmatch(r"[1-9][0-9]{0,11}", response.getheader("Content-Length", "")) is not None)
+                return response.status, {"html": html}
             if content_type != "application/json":
                 return response.status, None
             limit = _MAX_DASHBOARD_BYTES if path == _DASHBOARD else _MAX_RECORD_BYTES
@@ -229,12 +234,11 @@ def _read_receipt(transport, path, auth):
     return payload["receipt"]
 
 
-def _dashboard_matches(payload, expected):
+def _public_research_rows(payload):
     research = payload.get("research")
-    if (not isinstance(expected, dict) or not isinstance(research, dict)
-            or not isinstance(research.get("history"), list)):
-        return False
-    return any(row == expected for row in [research.get("latest"), *research["history"]])
+    if not isinstance(research, dict) or not isinstance(research.get("history"), list):
+        return ()
+    return (research.get("latest"), *research["history"])
 
 
 def _report_matches(payload, expected):
@@ -254,7 +258,7 @@ def _read_report(transport, path, auth, expected):
     return expected
 
 
-def _public_report_matches(payload, expected):
+def _public_report_matches(payload, expected, research_rows, sequence):
     metadata = payload.get("report") if isinstance(payload, dict) else None
     if not isinstance(metadata, dict):
         return False
@@ -262,15 +266,22 @@ def _public_report_matches(payload, expected):
         return True
     try:
         market_date = metadata["marketDate"]
-        return (date.fromisoformat(market_date).isoformat() == market_date
-                and market_date > expected["marketDate"]
-                and re.fullmatch(r"run-[a-f0-9]{32}", metadata["runId"]) is not None
-                and re.fullmatch(r"[a-f0-9]{64}", metadata["sha256"]) is not None)
+        if (date.fromisoformat(market_date).isoformat() != market_date
+                or re.fullmatch(r"run-[a-f0-9]{32}", metadata["runId"]) is None
+                or re.fullmatch(r"[a-f0-9]{64}", metadata["sha256"]) is None):
+            return False
+        if market_date == expected["marketDate"]:
+            # The official site also orders reports on the same market date by
+            # research-ledger sequence. An unrelated same-date ID is not proof.
+            return any(isinstance(row, dict) and row.get("runId") == metadata["runId"]
+                       and row.get("dataAsOf") == market_date and type(row.get("sequence")) is int
+                       and row["sequence"] > sequence for row in research_rows)
+        return market_date > expected["marketDate"]
     except (KeyError, TypeError, ValueError):
         return False
 
 
-def _publish_report(transport, record, content, auth):
+def _publish_report(transport, record, content, auth, research_rows, sequence):
     key = record["idempotencyKey"]
     path = f"{_RESEARCH}/decision-report/{key}"
     public_identity = {"runId": record["runId"], "marketDate": record["dataAsOf"],
@@ -287,8 +298,13 @@ def _publish_report(transport, record, content, auth):
                 raise _PublicationError("PUBLICATION_REPORT_REJECTED", "blocked")
             raise _PublicationError("PUBLICATION_REPORT_OUTCOME_UNKNOWN", "needs_reconcile")
     status, public = _call(transport, "GET", _REPORT_META, {"Cache-Control": "no-cache"})
-    if status != 200 or not _public_report_matches(public, public_identity):
+    if status != 200 or not _public_report_matches(public, public_identity, research_rows, sequence):
         raise _PublicationError("PUBLICATION_REPORT_PUBLIC_READBACK_MISSING", "needs_reconcile")
+    # HEAD traverses the public handler's verified report-rendering path
+    # without transferring the full HTML on every reconciliation.
+    status, page = _call(transport, "HEAD", _PUBLIC_REPORT, {"Accept": "text/html", "Cache-Control": "no-cache"})
+    if status != 200 or page.get("html") is not True:
+        raise _PublicationError("PUBLICATION_REPORT_BODY_UNAVAILABLE", "needs_reconcile")
     return expected
 
 
@@ -307,7 +323,9 @@ def publish_session(root: Path, item: dict, token: str, *, transport=_request) -
         record = strict_json(content)
     except _PublicationError as exc:
         return {"status": exc.status, "code": exc.code}
-    except (OSError, ValueError, TypeError, KeyError, RecursionError):
+    except OSError:
+        return {"status": "needs_reconcile", "code": "PUBLICATION_EVIDENCE_UNAVAILABLE"}
+    except (ValueError, TypeError, KeyError, RecursionError):
         return {"status": "blocked", "code": "PUBLICATION_EVIDENCE_INVALID"}
 
     key = record["idempotencyKey"]
@@ -327,6 +345,10 @@ def publish_session(root: Path, item: dict, token: str, *, transport=_request) -
             if receipt is None:
                 if status in {401, 403}:
                     raise _PublicationError("PUBLICATION_AUTHORITY_REJECTED", "blocked")
+                rejection = ack.get("error") if status == 409 else None
+                if (isinstance(rejection, dict)
+                        and rejection.get("code") == "AS_OF_NOT_INCREASING"):
+                    raise _PublicationError("PUBLICATION_SUPERSEDED", "blocked")
                 if status is not None and 400 <= status < 500 and status not in _RETRYABLE_HTTP:
                     raise _PublicationError("PUBLICATION_PAYLOAD_REJECTED", "blocked")
                 raise _PublicationError("PUBLICATION_OUTCOME_UNKNOWN", "needs_reconcile")
@@ -345,10 +367,12 @@ def publish_session(root: Path, item: dict, token: str, *, transport=_request) -
                                     receipt["acceptedAt"])):
             raise _PublicationError("PUBLICATION_RECEIPT_MISMATCH", "needs_reconcile")
         status, public = _call(transport, "GET", _DASHBOARD, {"Cache-Control": "no-cache"})
-        if status != 200 or not _dashboard_matches(public, verified["publicRecord"]):
+        research_rows = _public_research_rows(public) if status == 200 else ()
+        if not isinstance(verified["publicRecord"], dict) or verified["publicRecord"] not in research_rows:
             raise _PublicationError("PUBLICATION_PUBLIC_READBACK_MISSING", "needs_reconcile")
         delivery = {"report_status": "legacy_summary_only"} if legacy else {
-            "report_status": "published", "report": _publish_report(transport, record, report, auth),
+            "report_status": "published", "report": _publish_report(transport, record, report, auth,
+                                                                  research_rows, receipt["sequence"]),
         }
     except _PublicationError as exc:
         return {"status": exc.status, "code": exc.code}

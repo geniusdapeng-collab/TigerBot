@@ -3,6 +3,7 @@ Description=TigerBot verified research publication and receipt reconciliation
 
 [Timer]
 OnCalendar=*-*-* 07..10:00/2:00 Asia/Shanghai
+OnCalendar=*-*-* 11..23:00/15:00 Asia/Shanghai
 OnBootSec=3min
 Persistent=yes
 AccuracySec=1s

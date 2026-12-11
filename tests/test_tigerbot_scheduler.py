@@ -10,7 +10,7 @@ from unittest.mock import MagicMock
 import pytest
 
 from trading_system.admission_guards import TIGERBOT_NATIVE_PREPARATION_ENV
-from trading_system.agent_evidence import atomic_json
+from trading_system.agent_evidence import atomic_json, json_bytes
 from tigerbot.scheduler import (
     BEIJING, PROFILE, Native, morning, read_session, tick, tick_lock,
 )
@@ -208,6 +208,61 @@ def test_unknown_admission_is_never_replayed_outside_start_window(tmp_path):
     assert tick(tmp_path, native, clock=at(21))["error"]["code"] == "ADMISSION_UNKNOWN"
     tick(tmp_path, native, clock=at(1500))
     assert len([op for op, _ in native.calls if op == "run"]) == 1
+
+
+def save_native_admission(native, request, failure=None):
+    key_digest = hashlib.sha256(request["idempotency_key"].encode("ascii")).hexdigest()
+    request_digest = hashlib.sha256(json_bytes(request)).hexdigest()
+    stored = request if failure != "request" else {**request, "idempotency_key": "other-session"}
+    mapping = {"schema": "tiger.idempotency.v1", "run_id": RUN, "request_sha256": request_digest}
+    if failure == "digest":
+        mapping["request_sha256"] = "0" * 64
+    elif failure == "identity":
+        mapping["run_id"] = "../another-session"
+    atomic_json(native.state, f"runs/{RUN}/request.json", stored)
+    atomic_json(native.state, f"keys/{key_digest}.json", mapping)
+
+
+@pytest.mark.parametrize(("status", "minutes", "expected_calls"), [
+    ("running", 21, ["status"]),
+    ("completed", 121, ["status", "receipt", "verify"]),
+])
+def test_lost_admission_readback_recovers_original_run_after_cutoff(
+        tmp_path, status, minutes, expected_calls):
+    native = NativeFixture(tmp_path)
+    native.unknown = True
+    assert tick(tmp_path, native, clock=at(0))["run_id"] is None
+    request, = (payload for op, payload in native.calls if op == "run")
+    save_native_admission(native, request)
+
+    restarted = NativeFixture(tmp_path)
+    restarted.status = status
+    restarted.active = status == "running"
+    result = tick(tmp_path, restarted, clock=at(minutes))
+    assert result["run_id"] == RUN
+    assert read_session(tmp_path, Path(SESSION + ".json"))["run_id"] == RUN
+    assert [op for op, _ in restarted.calls] == expected_calls
+    if status == "completed":
+        assert result["status"] == "succeeded" and result["delivered_before_deadline"] is False
+        assert result["artifacts"]["report.html"]
+    else:
+        assert result["status"] == "running" and result["artifacts"] == {}
+
+
+@pytest.mark.parametrize("failure", ["digest", "request", "identity"])
+def test_lost_admission_readback_never_reuses_invalid_mapping(tmp_path, failure):
+    native = NativeFixture(tmp_path)
+    native.unknown = True
+    tick(tmp_path, native, clock=at(0))
+    request, = (payload for op, payload in native.calls if op == "run")
+    save_native_admission(native, request, failure)
+
+    restarted = NativeFixture(tmp_path)
+    result = tick(tmp_path, restarted, clock=at(21))
+    assert result["status"] == "needs_reconcile"
+    assert result["error"]["code"] == "ADMISSION_RECORD_INVALID"
+    assert result["run_id"] is None and result["artifacts"] == {}
+    assert restarted.calls == []
 
 
 @pytest.mark.parametrize(("field", "value"), [

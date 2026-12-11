@@ -14,7 +14,8 @@ from zoneinfo import ZoneInfo
 
 from trading_system.admission_guards import TIGERBOT_NATIVE_PREPARATION_ENV, TIGERBOT_NATIVE_PREPARATION_SECONDS
 from trading_system.agent_evidence import (
-    EvidenceInvalid, atomic_bytes, atomic_json, checked_root, json_bytes, read_json, safe_path, strict_json, verify_ref,
+    EvidenceInvalid, atomic_bytes, atomic_json, checked_root, digest, json_bytes, read_json, safe_path,
+    strict_json, verify_ref,
 )
 from trading_system.market_close import completed_session, next_scheduled_close
 
@@ -161,6 +162,24 @@ def native_code(response, default):
     return code if isinstance(code, str) and ERROR_CODE.fullmatch(code) else default
 
 
+def recover_admission(state, request):
+    """Read the native idempotency binding; never call the submission entry point."""
+    key_digest = digest(request["idempotency_key"].encode("ascii"))
+    mapping_path = f"keys/{key_digest}.json"
+    if not safe_path(state, mapping_path, must_exist=False).exists():
+        return None
+    mapping = read_json(state, mapping_path)
+    if (not isinstance(mapping, dict) or set(mapping) != {"schema", "run_id", "request_sha256"}
+            or mapping["schema"] != "tiger.idempotency.v1"
+            or not isinstance(mapping["run_id"], str) or not RUN_ID.fullmatch(mapping["run_id"])
+            or mapping["request_sha256"] != digest(json_bytes(request))):
+        raise EvidenceInvalid("RESULT_INVALID", "Invalid TigerBot admission binding")
+    run_id = mapping["run_id"]
+    if read_json(state / "runs" / run_id, "request.json") != request:
+        raise EvidenceInvalid("EVIDENCE_HASH_MISMATCH", "TigerBot admission request differs")
+    return run_id
+
+
 def publish(root, native, item, now):
     run_id = item["run_id"]
     request = {"run_id": run_id}
@@ -237,39 +256,44 @@ def process(root, native, item, clock):
         return item
     run_id = item["run_id"]
     if not run_id:
+        request = {"schema_version": "tiger.agent-request/v1", "profile": PROFILE,
+                   "paper_account": "public-usd", "idempotency_key": "tigerbot-us-" + item["session"]}
         if now >= latest_start(deadline):
-            if item["submission_started"]:
+            if not item["submission_started"]:
+                return record(root, item, now, "missed", (item["error"] or {}).get("code", "WINDOW_MISSED"),
+                              "已过本场最后接单时间，未发起新研究。")
+            try:
+                run_id = recover_admission(native.state, request)
+            except (OSError, ValueError):
+                return record(root, item, now, "needs_reconcile", "ADMISSION_RECORD_INVALID",
+                              "原接单记录无法核验，保留本场待核对。")
+            if run_id is None:
                 return record(root, item, now, "needs_reconcile", "ADMISSION_UNKNOWN",
                               "接单回执未知，需核对原运行。排程已停止派发。")
-            return record(root, item, now, "missed", (item["error"] or {}).get("code", "WINDOW_MISSED"),
-                          "已过本场最后接单时间，未发起新研究。")
-        if not item["submission_started"]:
-            readiness = native.doctor()
-            if not readiness["ready"]:
-                code = "MODEL_KEY_MISSING" if not readiness["model_key_configured"] else "NATIVE_NOT_READY"
-                return record(root, item, clock(), "waiting", code, "Tiger 运行配置尚未就绪。")
-            # Recheck immediately before making the durable submission intent.
-            if clock() >= latest_start(deadline):
-                return record(root, item, clock(), "missed", "WINDOW_MISSED", "已过本场最后接单时间。")
-            item["submission_started"] = True
-            record(root, item, clock(), "running")
-        result = native.call("run", {"schema_version": "tiger.agent-request/v1", "profile": PROFILE,
-                                    "paper_account": "public-usd", "idempotency_key": "tigerbot-us-" + item["session"]},
-                             paper=True)
-        run_id = result.get("run_id")
-        if isinstance(run_id, str) and RUN_ID.fullmatch(run_id):
-            item["run_id"] = run_id
-            # RUNNER_TRANSPORT and evidence errors are reconciled by original ID.
-            # Persist identity even when the visible state remains running.
-            atomic_json(root, f"sessions/{item['session']}.json", item)
         else:
-            code = native_code(result, "ADMISSION_UNKNOWN")
-            if code == "ACCOUNT_BUSY":
-                item["submission_started"] = False
-                return record(root, item, clock(), "waiting", code, "纸面账户已有运行，稍后核对。")
-            if code in TRANSPORT_ERRORS | {"ADMISSION_UNKNOWN", "RUNNER_TRANSPORT"}:
-                return record(root, item, clock(), "needs_reconcile", code, "等待 Tiger 原接单回执，可按同一编号恢复。")
-            return record(root, item, clock(), "failed", code, "Tiger 拒绝了本场研究。")
+            if not item["submission_started"]:
+                readiness = native.doctor()
+                if not readiness["ready"]:
+                    code = "MODEL_KEY_MISSING" if not readiness["model_key_configured"] else "NATIVE_NOT_READY"
+                    return record(root, item, clock(), "waiting", code, "Tiger 运行配置尚未就绪。")
+                # Recheck immediately before making the durable submission intent.
+                if clock() >= latest_start(deadline):
+                    return record(root, item, clock(), "missed", "WINDOW_MISSED", "已过本场最后接单时间。")
+                item["submission_started"] = True
+                record(root, item, clock(), "running")
+            result = native.call("run", request, paper=True)
+            run_id = result.get("run_id")
+            if not isinstance(run_id, str) or not RUN_ID.fullmatch(run_id):
+                code = native_code(result, "ADMISSION_UNKNOWN")
+                if code == "ACCOUNT_BUSY":
+                    item["submission_started"] = False
+                    return record(root, item, clock(), "waiting", code, "纸面账户已有运行，稍后核对。")
+                if code in TRANSPORT_ERRORS | {"ADMISSION_UNKNOWN", "RUNNER_TRANSPORT"}:
+                    return record(root, item, clock(), "needs_reconcile", code, "等待 Tiger 原接单回执，可按同一编号恢复。")
+                return record(root, item, clock(), "failed", code, "Tiger 拒绝了本场研究。")
+        # Persist the original identity even when the visible state stays running.
+        item["run_id"] = run_id
+        atomic_json(root, f"sessions/{item['session']}.json", item)
     # The detailed status path observes liveness without replaying the receipt.
     response = native.call("status", {"run_id": run_id, "detail": "cards", "limit": 1})
     if not response["operation_ok"] or response.get("run_id") != run_id:
