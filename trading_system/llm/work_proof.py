@@ -164,9 +164,15 @@ class ResearchWorkProof:
             diagnostic = validate_model_diagnostic(failure["diagnostic"])
             observation = validate_reference_observation(failure["response_observation"])
             attempts = replay._observed_attempts(stage, request, observation)
-            failure_code = DOCUMENT_FORMAT_FAILURES.get(diagnostic.get("code"))
+            diagnostic_code = diagnostic["code"]
+            failure_code = DOCUMENT_FORMAT_FAILURES.get(diagnostic_code)
+            # Truncation is proven by the complete native response envelope
+            # before parsing assistant content. The replay above authenticates
+            # the original finish reason and the recorded usage.
+            expected_stage = ("http_envelope" if diagnostic_code == "MODEL_OUTPUT_TRUNCATED"
+                              else "assistant_content")
             if (failure_code is None
-                    or diagnostic.get("json_stage") != "assistant_content"
+                    or diagnostic.get("json_stage") != expected_stage
                     or attempts[-1][2]["diagnostic"] != diagnostic):
                 _fail(stage)
             # _observed_attempts retains these replies in native accounting.
