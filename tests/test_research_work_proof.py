@@ -3,6 +3,7 @@ from copy import deepcopy
 from dataclasses import asdict
 from datetime import timedelta
 import json
+import re
 from pathlib import Path
 from threading import Lock
 from types import SimpleNamespace
@@ -163,11 +164,21 @@ def segmented_completed(observed, monkeypatch, request):
     from trading_system.research_work import _POLICY
     monkeypatch.setitem(_POLICY, "segment_input_token_limit", 5000)
     admission, policy, acquisition, client = prepare_proof_context(observed)
-    wires = segmented_transport(monkeypatch)
+    shape = getattr(request, "param", "structural")
+
+    def cite_each_row(value, payload):
+        rows = re.findall(r"Row[0-9]{5}", payload["source"]["content"])
+        value["annotation"]["evidence_spans"] = [
+            {"id": f"p{number}", "start": None, "end": None, "quote": quote}
+            for number, quote in enumerate(rows[:90], 1)
+        ]
+
+    wires = segmented_transport(monkeypatch,
+        extract_mutation=cite_each_row if shape == "rich_single_row" else None)
     content = "\n\n".join(
         f"Section {number}. Complete issuer disclosure paragraph with revenue "
         f"and risk evidence number {number}." for number in range(1, 401))
-    if getattr(request, "param", None) == "single_row":
+    if shape in {"single_row", "rich_single_row"}:
         content = " ".join(
             f"Row{number:05d} 完整披露材料财务附注现金流项目不含标点"
             for number in range(1, 401))
@@ -331,6 +342,23 @@ def test_segmented_document_proof_rebuilds_every_core_range_and_review(segmented
     summary = verifier.assert_complete()
     assert summary["document_count"] == 1 and summary["verified_units"] == consumed
     assert verifier.store.document_dispositions()["documents"][fixture.originals[0].doc_id]["state"] == "eligible"
+
+
+@pytest.mark.parametrize("segmented_completed", ["rich_single_row"], indirect=True)
+def test_segmented_document_over_annotation_bound_preserves_an_independent_gap(segmented_completed):
+    fixture = segmented_completed
+    assert fixture.documents == []
+    verifier = ResearchWorkProof(fixture.replay)
+    document, consumed = verifier.verify_document(
+        fixture.originals[0], fixture.joins,
+        validation_context=validation_context(fixture), return_count=True)
+    assert document is None and consumed == len(fixture.joins)
+    assert verifier.assert_complete()["document_count"] == 1
+    summary_unit = next(row for row in verifier.store.status()["units"]
+                        if row["spec"]["kind"] == "document.metadata_synthesis")
+    saved = verifier.store.read_result(summary_unit["unit_id"])
+    assert saved["value"]["output"]["error_code"] == "WORK_SPAN_BINDING_INVALID"
+    assert saved["dispositions"][fixture.originals[0].doc_id]["state"] == "unverifiable"
 
 
 def test_negative_review_is_verified_as_an_unverifiable_terminal(unreviewable):

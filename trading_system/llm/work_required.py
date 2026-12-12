@@ -296,6 +296,12 @@ def plan_document_segments(llm, raw, target_ids, assessment, policy):
     final_content_end = len(raw.content.rstrip())
     boundaries = [end for end in _segment_boundaries(raw.content)
                   if end < final_content_end or end == len(raw.content)]
+    def fits_segment(start, end, number):
+        segment = _segment_raw(raw, start, end, number)
+        tokens = _plan_tokens(llm, document_arguments(
+            "extract", segment, target_ids, assessment))
+        return tokens is not None and tokens <= limit
+
     spans, cursor, number = [], 0, 1
     while cursor < len(raw.content):
         if number > policy["segment_max_count"]:
@@ -307,10 +313,7 @@ def plan_document_segments(llm, raw, target_ids, assessment, policy):
         next_index = bisect_right(boundaries, first_content.start())
 
         def fits(end):
-            segment = _segment_raw(raw, cursor, end, number)
-            tokens = _plan_tokens(llm, document_arguments(
-                "extract", segment, target_ids, assessment))
-            return tokens is not None and tokens <= limit
+            return fits_segment(cursor, end, number)
 
         best = _last_fitting_boundary(boundaries[next_index:], fits)
         if best is None:
@@ -327,6 +330,12 @@ def plan_document_segments(llm, raw, target_ids, assessment, policy):
             word_end = max((match.end() for match in nearby), default=best)
             if word_end != best and fits(word_end):
                 best = word_end
+        next_content = _NONSPACE.search(raw.content, best)
+        if (next_content is not None and next_content.start() > best
+                and not fits_segment(best, next_content.end(), number + 1)):
+            # Keep trailing whitespace with this segment when leaving it all
+            # to the next would prevent even its first text from fitting.
+            best = _last_fitting_boundary(range(best + 1, next_content.start() + 1), fits) or best
         spans.append([cursor, best])
         cursor, number = best, number + 1
     manifest = make_document_segments(

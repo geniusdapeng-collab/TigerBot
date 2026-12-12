@@ -188,6 +188,7 @@ def test_structural_segment_plan_covers_every_original_character_without_truncat
     "Long table of significant figures without sentence markers " * 8,
     "财务资料甲乙丙丁㈱📄１２３" * 22,
     ("名称" * 32) + "\n" + ("数据" * 32) + "\n结尾",
+    "Revenue 1\n" + ("\t" * 80) + "Revenue 2",
 ])
 def test_oversized_structure_is_split_without_losing_any_source_bytes(text):
     from hashlib import sha256
