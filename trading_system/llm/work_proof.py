@@ -467,7 +467,7 @@ class ResearchWorkProof:
                     try:
                         merged = merge_segment_annotations(
                             raw, annotations, summary_zh=native["summary_zh"],
-                            limits=merged_annotation_limits(len(segments)),
+                            limits=merged_annotation_limits(len(segments), self.policy),
                             target_ids=legacy.TARGET_IDS)
                         validate_annotation(merged, self.replay.cutoff, **validation_context)
                     except Exception as error:
@@ -498,7 +498,7 @@ class ResearchWorkProof:
                 "global_review": global_review}, stage)
             document = merge_segment_annotations(
                 raw, annotations, summary_zh=native["summary_zh"],
-                limits=merged_annotation_limits(len(segments)), target_ids=legacy.TARGET_IDS)
+                limits=merged_annotation_limits(len(segments), self.policy), target_ids=legacy.TARGET_IDS)
             validate_annotation(document, self.replay.cutoff, **validation_context)
         source_complete = raw.meta.get("completeness") == "complete"
         disposition = ("eligible" if review_accepted and source_complete else "unverifiable")

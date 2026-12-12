@@ -317,7 +317,8 @@ def process(root, native, item, clock):
         messages = {"DAILY_SPEND_LIMIT": "剩余预算不足以发起下一次请求。",
                     "SPEND_AUTHORIZATION_BLOCKED": "本场费用授权或供应商费率未通过核验。",
                     "MODEL_BALANCE_INSUFFICIENT": "模型服务余额不足，本场研究已停止。",
-                    "MODEL_OUTPUT_TRUNCATED": "文档提取输出被截断，本场未取得完整研究结果。"}
+                    "MODEL_OUTPUT_TRUNCATED": "文档提取输出被截断，本场未取得完整研究结果。",
+                    "SEGMENT_WINDOW_EXCEEDED": "一份资料切分后仍超出模型可处理的长度，本场研究已停止。"}
         return record(root, item, clock(), "failed", code, messages.get(code, "Tiger 原运行未通过完整研究交付条件。"))
     return record(root, item, clock(), "needs_reconcile", "STATUS_UNAVAILABLE", "等待了解原运行状态。")
 
