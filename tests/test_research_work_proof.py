@@ -119,7 +119,7 @@ def segmented_transport(monkeypatch, *, extract_mutation=None):
         if phase == "extract":
             content = payload["source"]["content"]
             quote = min((line.strip() for line in content.splitlines() if line.strip()),
-                        key=len, default=content[:1])
+                        key=len, default=content[:1])[:96]
             value = {"annotation": {
                 "tickers": [], "sentiment": "neutral", "sentiment_score": 0,
                 "events": [], "summary_zh": quote[:600], "relevance": 1,
@@ -159,7 +159,7 @@ def completed(observed, monkeypatch):
 
 
 @pytest.fixture
-def segmented_completed(observed, monkeypatch):
+def segmented_completed(observed, monkeypatch, request):
     from trading_system.research_work import _POLICY
     monkeypatch.setitem(_POLICY, "segment_input_token_limit", 5000)
     admission, policy, acquisition, client = prepare_proof_context(observed)
@@ -167,6 +167,10 @@ def segmented_completed(observed, monkeypatch):
     content = "\n\n".join(
         f"Section {number}. Complete issuer disclosure paragraph with revenue "
         f"and risk evidence number {number}." for number in range(1, 401))
+    if getattr(request, "param", None) == "single_row":
+        content = " ".join(
+            f"Row{number:05d} 完整披露材料财务附注现金流项目不含标点"
+            for number in range(1, 401))
     original = raw(content=content)
     with observed.step("clean.llm_semantic", {"TEST_FIXTURE": "segmented proof"}) as scope:
         documents = clean_round(client, [original], acquisition=acquisition)
@@ -314,6 +318,7 @@ def test_native_child_joins_rebuild_distinct_originals_and_accounting_without_io
     assert completed.replay.chat_accounting(other_model_io_count=0)["known_usage"]["total_tokens"] == 200
 
 
+@pytest.mark.parametrize("segmented_completed", ["structural", "single_row"], indirect=True)
 def test_segmented_document_proof_rebuilds_every_core_range_and_review(segmented_completed):
     fixture = segmented_completed
     assert len(fixture.documents) == 1

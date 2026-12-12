@@ -26,6 +26,8 @@ class NativeFixture:
         self.available = True
         self.status = "running"
         self.active = False
+        self.status_unavailable = False
+        self.status_error_code = "MODEL_REQUIRED_FAILED"
         self.unknown = False
         self.calls = []
         self.benchmark_date = SESSION
@@ -48,8 +50,10 @@ class NativeFixture:
         assert not paper
         if operation == "status":
             assert request == {"run_id": RUN, "detail": "cards", "limit": 1}
+            if self.status_unavailable:
+                return {"operation_ok": False, "error": {"code": "RESULT_INVALID"}}
             return {"operation_ok": True, "run_id": RUN, "status": self.status,
-                    "data": {"active": self.active, "error": {"code": "MODEL_REQUIRED_FAILED"}}}
+                    "data": {"active": self.active, "error": {"code": self.status_error_code}}}
         assert operation in {"receipt", "verify"} and request == {"run_id": RUN}
         if operation == "verify" and self.verify_unavailable:
             return {"operation_ok": False, "error": {"code": "RUNNER_TRANSPORT"}}
@@ -325,6 +329,37 @@ def test_native_noncompletion_never_gets_artifact(tmp_path, native_state, bot_st
     assert tick(tmp_path, native, clock=at(20))["status"] == bot_state
     row = read_session(tmp_path, Path(SESSION + ".json"))
     assert row["artifacts"] == {} and row["run_id"] == RUN
+
+
+def test_native_segment_window_failure_keeps_original_run_and_private_reason(tmp_path):
+    native = NativeFixture(tmp_path)
+    assert tick(tmp_path, native, clock=at(0))["run_id"] == RUN
+
+    restarted = NativeFixture(tmp_path)
+    restarted.status_error_code = "SEGMENT_WINDOW_EXCEEDED"
+    restarted.status_unavailable = True
+    unknown = tick(tmp_path, restarted, clock=at(21))
+    assert unknown["status"] == "needs_reconcile" and unknown["run_id"] == RUN
+    assert unknown["error"]["code"] == "RESULT_INVALID"
+
+    restarted.status_unavailable = False
+    restarted.active = True
+    active = tick(tmp_path, restarted, clock=at(23))
+    assert active["status"] == "running" and active["run_id"] == RUN
+    assert active["error"] is None
+
+    restarted.status = "failed"
+    restarted.active = False
+    terminal = tick(tmp_path, restarted, clock=at(121))
+    assert terminal["status"] == "failed" and terminal["run_id"] == RUN
+    assert terminal["error"] == {
+        "code": "SEGMENT_WINDOW_EXCEEDED",
+        "message": "一份资料切分后仍超出模型可处理的长度，本场研究已停止。",
+    }
+    assert terminal["artifacts"] == {} and terminal["proof"] is None
+    assert read_session(tmp_path, Path(SESSION + ".json")) == terminal
+    assert tick(tmp_path, restarted, clock=at(122)) == terminal
+    assert [operation for operation, _ in restarted.calls] == ["status"] * 3
 
 
 @pytest.mark.parametrize(("operation", "profile", "paper", "seconds", "preparation"), [
