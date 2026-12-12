@@ -545,7 +545,7 @@ def render_markdown(r: PipelineResult) -> str:
     lines.append("|---|---|---|---|---|---|---|---|")
     for s in r.sectors:
         pool = "主线" if s.in_main_pool else "次主线" if s.in_sub_pool else ""
-        breadth = f"{s.breadth:.0f}%" if s.breadth == s.breadth else "N/A"
+        breadth = f"{s.breadth:.0f}%" if s.breadth is not None and s.breadth == s.breadth else "N/A"
         f_ = lambda k: s.factors.get(k) if s.factors.get(k) is not None else "—"
         lines.append(f"| {s.etf} | {s.shs} | {f_('macro')} | {f_('flow')} "
                      f"| {f_('narr')} | {f_('micro')} | {breadth} | {pool} |")
@@ -639,7 +639,11 @@ def render_markdown(r: PipelineResult) -> str:
                  "模型不可用或回复不合格会阻止本轮完成。" if mandatory_model else
                  "- 叙事兑现（EPS 修正/指引）自 v5.0 起由 LLM 驱动（NarrativeAgent）；"
                  "LLM 不可用时按红线透传并剔除再归一化，绝不用规则估算。")
-    lines.append("- 微观（GEX/0DTE/Skew）免费源缺失：缺失因子在聚合时【剔除并再归一化】，"
+    if r.raw.get("swing_policy"):
+        lines.append("- 短线纸面规则按主线、已确认形态、扣费后空间及财报窗口逐项审批。"
+                     "只在指定开盘有效，第 3 日复核，第 5 日计划退出。缺少合格期权资料时剔除该项。")
+    else:
+        lines.append("- 微观（GEX/0DTE/Skew）免费源缺失：缺失因子在聚合时【剔除并再归一化】，"
                  "期权维度（PCR/IV 分位）随信号日记逐日积累满 10 个样本后自动启用真实评分。")
     if instructions is None:
         lines.append(f"- 多空辩论证据层（v6.3 S2）：仅灰区标的触发（每日上限 "

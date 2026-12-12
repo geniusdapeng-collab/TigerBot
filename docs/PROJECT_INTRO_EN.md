@@ -9,14 +9,9 @@
 
 ## 1. Origin: From Caishen to Tiger Global Asset Management
 
-The project started as the [Caishen AI trading system](CAISHEN_README.md): a
-multi-agent trading system that strictly follows the
-[White Paper: AI Short-Term US Equity Trading (1–15 Day Swing Edition)](../reports/AI短线美股交易白皮书_20260730.pdf)
-— a six-layer decision stack of MRS (market resonance) → SHS (sector heat) →
-ICS (industry-chain cycle) → TSS (entry scoring) → risk gates, plus a signal
-journal, no-lookahead backtesting, rolling WFA tuning, and DSR multiple-testing
-correction — forming a closed loop of "every signal settled, win rate verifiable,
-parameters iterable".
+The project grew out of the [Caishen AI trading system](CAISHEN_README.md). TigerBot checks market conditions, sector participation, industry evidence and stock-specific entry timing. The [TigerBot White Paper on Short-Term US Equity Trading](../reports/AI短线美股交易白皮书_20261212.pdf) and [editable Chinese text](../reports/AI短线美股交易白皮书_20261212.md) describe the 2026.12.12 edition for long-only US paper plans.
+
+A new plan has one eligible session. The first simulated fill starts the clock. Standard plans call for a review on day three and an exit on day five. Extending through day fifteen is a separate study. Each report and approval identifies the applicable version. Historical plans and real account records remain independent.
 
 Caishen solved "how to trade", but not "how to govern": who is accountable for
 each trading action, whether the white-paper red lines have a second machine
@@ -45,7 +40,7 @@ model cleverness**:
 - Every action must be accountable: five-element events
   (Who × Context × Object × Decision × RuleImpact) with a hash chain;
 - Review must be institutionalized: review the process, never the luck; the six
-  violation rules are always flagged (Appendix D standard).
+  violation rules are always flagged (July edition, Appendix D).
 
 Both studies merged into the [Upgrade Plan v3](../research/UPGRADE_PLAN_v3.md)
 (Caishen-centric edition, confirmed): **zero kernel rewrite; the shell governs**.
@@ -71,12 +66,10 @@ Both studies merged into the [Upgrade Plan v3](../research/UPGRADE_PLAN_v3.md)
 
 ### Trading Kernel (repo root, Python)
 
-- **Single source of truth**: all weights/thresholds/tiers live in
-  `trading_system/config.py`;
+- Shared settings live in `trading_system/config.py`. The US paper strategy also checks dated setups and risk limits in `trading_system/short_swing.py` and `trading_system/swing_risk.py`.
 - **21-step pipeline**: the registry in `trading_system/redline/` is the
   contract; ExecutionTracer rolls call on every step and a missing step raises
-  RedlineViolation (a systemic incident); LLM steps are irreversible (passthrough
-  fallback only — no rule-based substitute branch exists anywhere);
+  RedlineViolation. The controlled US profile requires evidence from all five model stages.
 - **Zero-baseline discipline**: every run purges leftovers from the previous run
   (search cache / full-universe list / backtest frame cache); only accounting
   ledgers are whitelisted (journal / sim_portfolio / calibration samples /
@@ -126,7 +119,7 @@ Four digital employees on the review line (`trading_system/review/`):
 
 | Role | Module | Responsibility |
 |---|---|---|
-| Attribution analyst | `attribution.py` | Daily per-trade attribution (signal source layer / entry quality / exit type / market environment snapshot) + automatic detection of the six violations (Appendix D: entering when MRS forbids / off-mainline trades / chasing under no-chase conditions / not de-risking before earnings / not executing a triggered stop / no protection at ≥2R) — every hit is flagged and counted |
+| Attribution analyst | `attribution.py` | Daily per-trade attribution (signal source layer / entry quality / exit type / market environment snapshot) + automatic detection of the six violations (July edition, Appendix D: entering when MRS forbids / off-mainline trades / chasing under no-chase conditions / not de-risking before earnings / not executing a triggered stop / no protection at ≥2R) — every hit is flagged and counted |
 | Statistician | `weekly.py` | Weekly checkup: cumulative / last-20 / last-50 win rate, expectancy R, per-template breakdown, R distribution, calibration sample (n/50) linkage; three-tier verdict (on-track / watch / alert; thresholds in config) |
 | Strategy optimizer | `monthly.py` | Monthly WFA proposal: insignificant DSR → automatic reject (D7 iteration honesty); significant → pending_review; **proposes only, never activates** |
 | Zhuge (review host) | `chief.py` | Orchestrates daily/weekly/monthly cadences, produces the review memo `reports/复盘_<date>.md`, and emits it as a governance five-element event |
