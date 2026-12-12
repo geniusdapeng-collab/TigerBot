@@ -4,6 +4,14 @@ TigerBot 是从 [Tiger 的 GitHub 主干快照](https://github.com/geniusdapeng-
 
 [TigerBot 运行约定](docs/TIGERBOT.md) · [阿里云单机部署](deploy/tigerbot/README.md)
 
+## 美股短线交易白皮书
+
+[《TigerBot 美股短线交易白皮书》 · 2026.12.12 版，32 页](reports/AI短线美股交易白皮书_20261212.pdf) · [可编辑正文](reports/AI短线美股交易白皮书_20261212.md) · [官网阅读与下载](https://tigerpnl.com/#whitepaper)
+
+新版针对美股普通做多的纸面计划。第 13–15 页定义三种买点，第 17–19 页说明如何扣除双边成本并核算价格和数量上限。每笔新计划只在下一合格交易时段有效。首次模拟成交记为 D1，D3 复核，常规计划在 D5 退出。延长至最迟 D15 仅供独立研究。
+
+每期以对应报告和批准记录中的版本为准。选股方向、纸面净胜率和真实成交分开核对。历史记录按原版保留，发布规范本身不能证明胜率已经提高。
+
 ## 原生 Tiger 项目
 
 Tiger 是一个用于多市场投研与**模拟资产管理**的系统。研究人员可从行情和公开资料筛选候选，核对观察或纸面计划的依据，并将判断与风险检查、模拟账户记录及独立回执对照。当前受控公开情报研究使用美股配置，治理界面提供审批、围栏和事件追溯。
@@ -131,7 +139,7 @@ pnpm setup && pnpm preview:all
 | 文档 | 说明 |
 |---|---|
 | [docs/CAISHEN_README.md](docs/CAISHEN_README.md) | 交易内核完整文档 |
-| [reports/AI短线美股交易白皮书_20260730.pdf](reports/AI短线美股交易白皮书_20260730.pdf) | 交易理念白皮书（最高纪律） |
+| [《TigerBot 美股短线交易白皮书》](reports/AI短线美股交易白皮书_20261212.pdf) · [Markdown](reports/AI短线美股交易白皮书_20261212.md) | 2026.12.12 版，选股、纸面执行与验证规范 |
 | [docs/GOVERNANCE.md](docs/GOVERNANCE.md) | WorkLoom 治理外壳接入设计 |
 | [docs/PROJECT_INTRO.md](docs/PROJECT_INTRO.md) / [docs/PROJECT_INTRO_EN.md](docs/PROJECT_INTRO_EN.md) | 项目介绍（中文详细版 / English） |
 | [README_EN.md](README_EN.md) | English README |

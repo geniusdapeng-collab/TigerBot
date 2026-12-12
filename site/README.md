@@ -1,6 +1,6 @@
 # 财神爷AI炒股系统 · 投资者网站（site/）
 
-本目录是系统对外的**投资者网站**完整产物，与交易系统主体代码同仓维护、同版本演进。
+本目录保存多市场静态导出及历史快照。公开官网 [Tiger PnL](https://tigerpnl.com/#whitepaper) 由 [pnl/](../pnl/README.md#public-trading-whitepaper) 独立发布。静态快照按原报告保留历史附件链接。
 
 ## 构成总览
 
@@ -10,8 +10,8 @@
 | 前端生成器 | `trading_system/report_html.py` | 网站的"模板引擎"：把一轮全链路结果渲染成上面的单文件网站（双页签：决策日报 / 小G模拟盘，含历史回溯与交易理念页） |
 | 网站配图资产 | `trading_system/hero_art.py` | 黑金财神头图与产业链主题插图的 base64 资产，前端构建期内嵌 |
 | 后端链路 | `main.py` + `trading_system/` | 网站数据的"后端接口"：情报采集（6 源搜索）→ AI 语义清洗 → 科技股产业链子集群 → 市场环境 × 板块 × 产业链 × 个股四层共振 → 风控闸门 → 信号落账结算，产出的 `PipelineResult` 即网站的全部数据源 |
-| 定时调度 | 云端 cron（盘后 / 盘前） | 每个交易日自动跑全链路，用真实数据重新生成 `site/index.html` 并发布 |
-| 理论白皮书 | `site/AI短线美股交易白皮书_20260730.pdf` | 系统方法论完整文档，供下载阅读 |
+| 静态导出 | `scripts/build_site.py` | 将各市场日报按原字节分发到对应页面，连同页面声明的本地 PDF 一起校验和复制 |
+| 美股短线交易白皮书 | [2026.12.12 版](AI短线美股交易白皮书_20261212.pdf) | 与报告附件、官网 PDF 字节一致。[7 月原版](AI短线美股交易白皮书_20260730.pdf) 供旧报告查阅 |
 
 ## 数据流（后端 → 前端）
 
@@ -22,16 +22,16 @@ trading_system/ 全链路（21 个注册环节，口径见 trading_system/redlin
 report_html.render_html()  ── 生成 ──▶  reports/日报_YYYYMMDD.html
       │                                       │ 同步
       ▼                                       ▼
-  投资者网站                          site/index.html（本目录，随仓发布）
+  scripts/build_site.py             site/us.html、cn.html、hk.html（首页为组合总览）
 ```
 
-## 本地重新生成网站
+## 本地重新生成静态网站
 
 ```bash
-python3 main.py --demo          # 离线合成演示数据（数据栏如实标注）
-python3 main.py                 # 真实全链路（需行情与搜索通道凭证）
-cp reports/日报_$(date +%Y%m%d).html site/index.html
+python3 scripts/build_site.py --out /tmp/tiger-site-preview
 ```
+
+普通日报仅在 HTML 输出目录内有通过检查的同名白皮书时生成下载。严格报告不自动附 PDF。导出器保留历史链接，缺失已声明附件会中止导出。
 
 ## 纪律
 
