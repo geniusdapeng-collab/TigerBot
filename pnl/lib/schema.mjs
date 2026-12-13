@@ -185,11 +185,58 @@ export function validateRecord(record, now = Date.now()) {
   return record;
 }
 
+function validateAtlas({ atlas, universeSize, executionDecisions }) {
+  shape(atlas, ['pool', 'chains', 'stocks'], 'atlas');
+  list(atlas.pool, 'atlas.pool', universeSize);
+  list(atlas.chains, 'atlas.chains', 100);
+  list(atlas.stocks, 'atlas.stocks', universeSize);
+  if (atlas.pool.length !== universeSize) fail('Atlas must cover the disclosed scan universe');
+  const actions = new Map(executionDecisions.map(item => [item.symbol, item.action]));
+  const pool = new Map();
+  for (const row of atlas.pool) {
+    shape(row, ['code', 'ok', 'block', 'watch', 'setup', 'action', 'quote', 'reason', 'setupReason', 'riskReason'], 'atlas.pool row');
+    symbol(row.code, 'atlas.pool.code');
+    if (pool.has(row.code)) fail('Duplicate atlas scan symbol');
+    for (const gate of [row.ok, row.setup, row.quote]) {
+      if (gate !== null && typeof gate !== 'boolean') fail('Atlas gate must be true, false or null');
+    }
+    for (const reason of [row.reason, row.setupReason, row.riskReason]) {
+      if (reason !== '') text(reason, 'atlas reason', 2000, /^[a-z][a-z0-9_]{0,79}(?:、[a-z][a-z0-9_]{0,79})*$/);
+    }
+    if (row.action !== (actions.get(row.code) ?? null) || row.watch !== (row.action === 'watch')
+        || row.block !== row.riskReason.split('、').includes('market_block')) fail('Atlas contradicts the published action or market restriction');
+    if ((row.ok !== null && row.quote !== true) || (row.ok !== true && (row.setup !== null || row.riskReason || row.action))
+        || (row.action === 'buy' && (row.setup !== true || row.riskReason))) fail('Atlas gates conflict with the candidate status');
+    pool.set(row.code, row);
+  }
+  const names = new Set();
+  for (const row of atlas.chains) {
+    shape(row, ['name', 'score', 'phase', 'leader', 'rotation', 'hot'], 'atlas.chain');
+    text(row.name, 'atlas.chain.name', 100, /^[\p{Script=Han}A-Za-z0-9 /·-]+$/u);
+    if (names.has(row.name) || row.name === '未标注') fail('Atlas chain name must be unique and specific');
+    names.add(row.name);
+    if (row.score !== null) number(row.score, 'atlas.chain.score', 0, 10);
+    if (!['复苏', '扩张', '过热', '衰退'].includes(row.phase)
+        || !['上游', '中游', '下游', ''].includes(row.leader) || typeof row.hot !== 'boolean') fail('Atlas cycle is invalid');
+    if (row.rotation !== '') text(row.rotation, 'atlas.chain.rotation', 200, /^[\p{Script=Han}·（）]+$/u);
+  }
+  const scored = new Set();
+  for (const row of atlas.stocks) {
+    shape(row, ['code', 'group', 'key'], 'atlas.stock');
+    if (scored.has(row.code) || pool.get(row.code)?.ok !== true) fail('Atlas candidate must have a unique passing scan row');
+    if (row.group !== '未标注' && !names.has(row.group)) fail('Atlas candidate group is absent from the chain map');
+    if (row.key !== null) number(row.key, 'atlas.stock.key', Number.MIN_VALUE);
+    scored.add(row.code);
+  }
+  for (const code of actions.keys()) if (!scored.has(code)) fail('Atlas is missing a published candidate');
+}
+
 export function validateResearch(record, now = Date.now()) {
   const fields = ['schemaVersion', 'idempotencyKey', 'asOf', 'runId', 'receiptHash', 'dataAsOf', 'executionMode', 'modelMode', 'status', 'universeSize', 'summary', 'decisions'];
   const version = record?.schemaVersion;
   const structured = [2, 3].includes(version);
   if (structured) fields.push('model', 'executionDecisions');
+  if (version === 2 && Object.hasOwn(record, 'atlas')) fields.push('atlas');
   if (version === 3 && Object.hasOwn(record, 'reportSha256')) {
     fields.push('reportSha256');
     text(record.reportSha256, 'reportSha256', 64, /^[a-f0-9]{64}$/);
@@ -220,6 +267,7 @@ export function validateResearch(record, now = Date.now()) {
     validateModelEvidence(record.model, record.schemaVersion);
     validateExecutionDecisions(record.executionDecisions, record.decisions, record.asOf,
       record.schemaVersion === 3 ? record.dataAsOf : null);
+    if (version === 2 && Object.hasOwn(record, 'atlas')) validateAtlas(record);
   }
   return record;
 }

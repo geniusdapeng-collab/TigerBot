@@ -18,6 +18,15 @@ export function publicResearch(entry) {
   const output = { schemaVersion: r.schemaVersion, sequence: entry.sequence, hash: entry.hash, asOf: r.asOf, runId: r.runId, receiptHash: r.receiptHash, dataAsOf: r.dataAsOf, executionMode: r.executionMode, modelMode: r.modelMode, status: r.status, universeSize: r.universeSize, summary: r.summary, decisions: r.decisions.map(d => ({ id: d.id, symbol: d.symbol, action: d.action, targetWeight: d.targetWeight, thesis: d.thesis, decidedAt: d.decidedAt, runId: d.runId })) };
   if ([2, 3].includes(r.schemaVersion)) {
     const m = r.model;
+    if (r.schemaVersion === 2 && r.atlas) {
+      output.atlas = {
+        pool: r.atlas.pool.map(({ code, ok, block, watch, setup, action, quote, reason, setupReason, riskReason }) =>
+          ({ code, ok, block, watch, setup, action, quote, reason, setupReason, riskReason })),
+        chains: r.atlas.chains.map(({ name, score, phase, leader, rotation, hot }) =>
+          ({ name, score, phase, leader, rotation, hot })),
+        stocks: r.atlas.stocks.map(({ code, group, key }) => ({ code, group, key })),
+      };
+    }
     output.model = {
       provider: m.provider, model: m.model, release: m.release, required: m.required,
       call_count: m.call_count, required_stages: [...m.required_stages], stage_counts: { ...m.stage_counts },
