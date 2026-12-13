@@ -8,7 +8,7 @@ import { Ledger, ResearchLedger } from './lib/ledger.mjs';
 import { PnlError, validKey } from './lib/schema.mjs';
 import { openDailyStatus } from './lib/daily-status.mjs';
 import { openHistory } from './lib/recommendation-history.mjs';
-import { beijingReportDate, dashboard, publicRecord } from './lib/projection.mjs';
+import { beijingReportDate, dashboard, publicRecord, selectionHistory } from './lib/projection.mjs';
 import { DECISION_REPORT_MAX_BYTES, DecisionReports, renderDecisionReport } from './lib/decision-report.mjs';
 
 const HERE = dirname(fileURLToPath(import.meta.url));
@@ -124,7 +124,9 @@ export async function createPnlServer({ dataDir = process.env.TIGER_PNL_DATA_DIR
         if (request.method !== 'GET') throw new PnlError(405, 'METHOD_NOT_ALLOWED', 'Method not allowed');
         const data = dashboard(ledger.entries, new Date().toISOString(), researchLedger.entries);
         if (dailyStatus.latest) data.dailyResearchStatus = dailyStatus.latest;
-        if (stockHistory.current.asOf) data.recommendationHistory = stockHistory.current;
+        if (stockHistory.current.asOf || researchLedger.entries.length) {
+          data.recommendationHistory = selectionHistory(stockHistory.current, researchLedger.entries);
+        }
         json(response, 200, data); return;
       }
       if (pathname === REPORT_PATH || pathname === REPORT_PATH + '/meta') {
@@ -137,7 +139,11 @@ export async function createPnlServer({ dataDir = process.env.TIGER_PNL_DATA_DIR
         const history = stockHistory.current;
         if (projected?.history !== history || projected?.report !== report) {
           const { bytes } = await decisionReports.verified(report.entry);
-          projected = { ...renderDecisionReport(bytes, history, report.meta.marketDate, beijingReportDate(report.entry.record.asOf), report.meta.runId), history, report };
+          // Later ledger entries may have no bound report yet. Never label
+          // their decisions as part of the last verified edition.
+          const edition = selectionHistory(history, researchLedger.entries.slice(0, report.entry.sequence));
+          projected = { ...renderDecisionReport(bytes, edition, report.meta.marketDate,
+            beijingReportDate(report.entry.record.asOf), report.meta.runId), history, report };
         }
         const view = projected?.report === report ? projected : report;
         response.removeHeader('X-Frame-Options');

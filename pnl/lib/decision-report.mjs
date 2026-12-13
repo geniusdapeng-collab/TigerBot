@@ -34,9 +34,10 @@ const ALLOWED_TAGS = new Set((
 ).split(' '));
 const TAG = /<\x21--[\s\S]*?-->|<(\/?)([a-z][\w-]*)(?=[\s/>])((?:[^"'<>]|"[^"]*"|'[^']*')*)>/gi;
 const ATTRIBUTE = /\s+([a-z][\w:.-]*)(?:\s*=\s*(?:"([^"]*)"|'([^']*)'))?/iy;
-const CSS = '.wrap{max-width:none;padding:0 0 16px}.wrap>:first-child{margin-top:0}html{overflow-x:hidden}';
-const labelScript = readFileSync(new URL('../public/stock-directory.js', import.meta.url), 'utf8');
-const chartScript = readFileSync(new URL('../public/stock-paths.js', import.meta.url), 'utf8');
+const asset = file => readFileSync(new URL('../public/' + file, import.meta.url), 'utf8');
+const CSS = ['decision-report.css', 'chain-view.css', 'stock-paths.css'].map(asset).join('\n');
+const chartScript = ['stock-directory.js', 'stock-paths.js', 'chain-view.js'].map(asset).join('\n');
+const readerScript = asset('report-reader.js');
 const SCRIPT = String.raw`
 const wrap = document.querySelector('main');
 function showRecordedOpinions() {
@@ -82,12 +83,6 @@ for (const heading of document.querySelectorAll('#tab-daily h3, #tab-daily td b'
   const symbol = heading.textContent.trim();
   const meta = window.tigerStockDirectory[symbol];
   if (Array.isArray(meta) && !heading.parentElement.textContent.includes(meta[0])) heading.textContent = [symbol, ...meta].join(' · ');
-}
-for (const card of document.querySelectorAll('#selection-opinions article')) {
-  const symbol = card.querySelector('h3')?.textContent.split(' · ')[0]?.trim();
-  if (dailyHistory?.cohorts?.[dailySession]?.stocks[symbol]) {
-    card.append(window.tigerStockChart(dailyHistory, dailySession, symbol, false, dailyHistory.runId));
-  }
 }
 function showDaily(name) {
   for (const pane of ['today', 'stock', 'history']) {
@@ -174,12 +169,22 @@ function reportEventHashes(markup) {
 }
 
 export function renderDecisionReport(bytes, history = null, day = null, reportDate = null, runId = null) {
-  const sessions = history && day ? Object.fromEntries(Object.entries(history.cohorts)
+  const cohorts = history && day ? Object.fromEntries(Object.entries(history.cohorts)
     .filter(([key]) => key <= day).sort(([a], [b]) => b.localeCompare(a)).slice(0, 6)) : {};
-  const series = Object.fromEntries(Object.keys(sessions[day]?.stocks ?? {}).map(symbol => [symbol, history.series?.[symbol] ?? {}]));
-  const historyJson = JSON.stringify({ cohorts: sessions, series, runId, sellAdvisories: runId ? { [runId]: history?.sellAdvisories?.[runId] || {} } : {}, asOf: history?.asOf ?? null }).replaceAll('<', '\\u003c');
-  const projection = labelScript + chartScript + '\nconst dailyHistory=' + historyJson
-    + ';const dailySession=' + JSON.stringify(day) + ';\n' + SCRIPT;
+  const symbols = new Set(Object.values(cohorts).flatMap(group => Object.keys(group.stocks)));
+  for (const [symbol, events] of Object.entries(history?.appearances ?? {})) {
+    if (events.some(event => event.runId === runId)) symbols.add(symbol);
+  }
+  const forSymbols = source => Object.fromEntries([...symbols].filter(s => Object.hasOwn(source ?? {}, s))
+    .map(s => [s, source[s]]));
+  const historyJson = JSON.stringify({
+    cohorts, series: forSymbols(history?.series), sessions: history?.sessions,
+    appearances: history?.appearances ? forSymbols(history.appearances) : undefined,
+    runId, sellAdvisories: runId ? { [runId]: history?.sellAdvisories?.[runId] || {} } : {},
+    asOf: history?.asOf ?? null,
+  }).replaceAll('<', '\\u003c');
+  const projection = chartScript + '\nconst dailyHistory=' + historyJson
+    + ';const dailySession=' + JSON.stringify(day).replaceAll('<', '\\u003c') + ';\n' + SCRIPT + '\n' + readerScript;
   let raw;
   try { raw = new TextDecoder('utf-8', { fatal: true }).decode(bytes); } catch { throw invalidReport(); }
   if (raw.includes('\u0000')) throw invalidReport();

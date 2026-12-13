@@ -1,117 +1,391 @@
 (() => {
   const ns = 'http://www.w3.org/2000/svg';
-  const node = (tag, text) => Object.assign(document.createElement(tag), { textContent: text });
+  const positive = n => Number.isFinite(n) && n > 0;
+  const price = n => positive(n) ? '$' + n.toFixed(2) : '行情待补';
+  const list = rows => Array.isArray(rows) ? rows : [];
+  const shortDay = day => day.slice(5).replace('-', '/');
+  const weekday = day => '周' + '日一二三四五六'[new Date(day + 'T00:00:00Z').getUTCDay()];
+  const label = row => row.action === 'buy' ? '纸面买入' : row.action === 'watch' ? '观察' : '入选';
+  const beijing = new Intl.DateTimeFormat('en-CA', {
+    timeZone: 'Asia/Shanghai', year: 'numeric', month: '2-digit', day: '2-digit',
+    hourCycle: 'h23', hour: '2-digit', minute: '2-digit', second: '2-digit',
+  });
+
+  function stamp(iso) {
+    if (typeof iso !== 'string' || !Number.isFinite(Date.parse(iso))) return null;
+    const p = Object.fromEntries(beijing.formatToParts(new Date(iso)).map(part => [part.type, part.value]));
+    const date = [p.year, p.month, p.day].join('-');
+    const time = [p.hour, p.minute, p.second].join(':');
+    return {date, time, full: date + ' ' + weekday(date) + ' ' + time};
+  }
+
+  function session(day) {
+    if (typeof day !== 'string' || !/^\d{4}-\d{2}-\d{2}$/.test(day)) return false;
+    const d = new Date(day + 'T00:00:00Z');
+    return d.getUTCDay() >= 1 && d.getUTCDay() <= 5 && d.toISOString().slice(0, 10) === day;
+  }
+
+  function node(tag, className, text) {
+    const el = document.createElement(tag);
+    if (className) el.className = className;
+    if (text !== undefined) el.textContent = text;
+    return el;
+  }
+
   function plot(tag, attributes, text = '') {
     const el = document.createElementNS(ns, tag);
     for (const [key, value] of Object.entries(attributes)) el.setAttribute(key, String(value));
     el.textContent = text;
     return el;
   }
-  function chart(days, closes, marked) {
-    const card = document.createElement('div');
-    const valid = days.map(d => closes[d]).filter(Number.isFinite);
-    if (!valid.length) return node('p', '正在等待可核验的收盘行情。');
-    const svg = plot('svg', {viewBox:'0 0 440 128', width:'100%', role:'img', 'aria-label':'逐交易日收盘走势'});
-    const min = Math.min(...valid), max = Math.max(...valid);
-    // Earlier selections keep the historical label; the newest selected
-    // session is called out so two entries are not read as the same event.
-    const latestMark = marked.at(-1);
-    let prev;
-    const details = document.createElement('details');
-    details.append(node('summary', '查看日期和收盘价'));
-    for (const [i, d] of days.entries()) {
-      const value = closes[d], x = 30 + i * 75;
-      svg.append(plot('text', {x, y:122, fill:'currentColor','text-anchor':'middle','font-size':12}, d.slice(5)));
-      const mark = marked.includes(d);
-      const selectionLabel = !mark ? '' : marked.length > 1
-        ? (d === latestMark ? '（最新入选）' : '（曾入选）') : '入选';
-      details.append(node('p', d + '　' + (Number.isFinite(value) ? value.toFixed(2) : '行情待补') + (selectionLabel ? '　' + selectionLabel : '')));
-      if (!Number.isFinite(value)) { prev = null; continue; }
-      const y = max === min ? 55 : 82 - 48 * (value-min)/(max-min);
-      if (prev) svg.append(plot('line', {x1:prev.x,y1:prev.y,x2:x,y2:y,stroke:'#3682ab','stroke-width':2.5}));
-      svg.append(plot('circle',{cx:x,cy:y,r:mark?5:3,fill:mark?'#aa6619':'#297793'}));
-      svg.append(plot('text',{x,y:y-10,fill:'currentColor','text-anchor':'middle','font-size':12},value.toFixed(2)));
-      if (mark) svg.append(plot('text',{x,y:104,fill:'currentColor','text-anchor':'middle','font-size':11},
-        d === latestMark && marked.length > 1 ? '最新入选' : '曾入选'));
-      prev = { x, y };
+
+  // A dated quote is not a recommendation. Use the ordered publication ledger
+  // when present. Older exports bind either run IDs or just a selection date.
+  function appearances(history, symbol) {
+    if (history.appearances) {
+      const seen = new Set();
+      return list(history.appearances[symbol]).filter(row => {
+        if (!row?.runId || !['watch', 'buy'].includes(row.action)
+            || !session(row.marketDate) || seen.has(row.runId)) return false;
+        seen.add(row.runId);
+        return true;
+      });
     }
-    card.append(svg, details);
-    return card;
+    const rows = [];
+    for (const marketDate of Object.keys(history.cohorts || {}).filter(session).sort()) {
+      const group = history.cohorts[marketDate];
+      if (group?.selections) {
+        for (const [runId, symbols] of Object.entries(group.selections)) {
+          if (list(symbols).includes(symbol)) rows.push({marketDate, runId});
+        }
+      } else if (group?.stocks?.[symbol]) {
+        rows.push({marketDate, runId: group.runId});
+      }
+    }
+    return rows;
   }
+
+  function stockWindow(history, day, symbol, forward, runId) {
+    const rows = appearances(history, symbol);
+    const latest = rows.at(-1);
+    const current = runId ? rows.find(row => row.runId === runId)
+      : rows.filter(row => row.marketDate === day).at(-1);
+    const anchor = current?.marketDate || day;
+    const byDay = new Map();
+    for (const row of rows) {
+      if (!byDay.has(row.marketDate)) byDay.set(row.marketDate, []);
+      byDay.get(row.marketDate).push(row);
+    }
+    // Only observed market sessions supply x coordinates. Missing prices
+    // retain their slot and break the line. No dates are derived from a report clock.
+    const benchmark = list(history.sessions).filter(session).sort();
+    const known = new Set(benchmark);
+    const calendar = new Set([...benchmark, history.asOf, ...byDay.keys()]);
+    const closes = {};
+    for (const date of Object.keys(history.cohorts || {}).sort()) {
+      const group = history.cohorts[date];
+      for (const d of [...list(group?.backward), ...list(group?.forward)]) calendar.add(d);
+      Object.assign(closes, group?.stocks?.[symbol]);
+    }
+    Object.assign(closes, history.series?.[symbol]);
+    for (const date of Object.keys(closes)) calendar.add(date);
+    const sessions = [...calendar].filter(d => session(d) && (!known.size || known.has(d)
+      || d < benchmark[0] || d > benchmark.at(-1))).sort();
+    const since = sessions.filter(d => d >= anchor);
+    const days = forward ? since.slice(0, 6) : sessions.slice(-6);
+    return {rows, byDay, current, latest, anchor, closes, days, since, forward, symbol};
+  }
+
+  function status(view, row) {
+    if (row === view.current && row === view.latest) return '本轮 · 最新';
+    if (row === view.current) return '本轮';
+    return row === view.latest ? '最新' : '历史';
+  }
+
+  function actionTag(row) {
+    return node('span', row.action === 'buy' ? 'tsp-action tsp-buy' : 'tsp-action', label(row));
+  }
+
+  function change(start, end) {
+    const percent = (end / start - 1) * 100;
+    return (percent > 0 ? '+' : '') + percent.toFixed(2) + '%';
+  }
+
+  function heading(view) {
+    const {symbol, rows, byDay, closes, days, forward, anchor} = view;
+    const head = node('div', 'tsp-head');
+    const title = node('div', 'tsp-title');
+    title.append(node('span', 'tsp-symbol', symbol),
+      node('span', '', forward ? '入选日及随后五个交易日' : '最近六个交易日收盘走势'));
+    const stats = node('div', 'tsp-totals');
+    if (rows.length) {
+      const count = rows.every(row => row.runId) ? rows.length + ' 次入选 · ' : '';
+      stats.append(node('strong', '', count + byDay.size + ' 个收盘日'));
+      const actions = ['watch', 'buy'].map(action => rows.filter(row => row.action === action))
+        .filter(items => items.length).map(items => label(items[0]) + ' ' + items.length + ' 次');
+      if (actions.length) stats.append(node('span', '', actions.join(' · ')));
+    }
+    const last = days.filter(d => positive(closes[d])).at(-1);
+    if (forward && last && last > anchor && positive(closes[anchor])) {
+      title.append(node('span', 'tsp-return', shortDay(anchor) + ' 至 ' + shortDay(last)
+        + ' 收盘涨跌 ' + change(closes[anchor], closes[last])));
+    }
+    if (forward && days.length < 6) {
+      const after = days.filter(d => d > anchor).length;
+      title.append(node('span', 'tsp-return', after ? '后续已收盘 ' + after + ' / 5 日' : '等待后续交易日收盘'));
+    }
+    head.append(title, stats);
+    return head;
+  }
+
+  function sessionPanel(view, day) {
+    const {byDay, closes} = view;
+    const hits = byDay.get(day) || [];
+    const panel = node('div', 'tsp-session');
+    panel.append(node('span', 'tsp-session-date', day + ' ' + weekday(day) + ' · 纽约收盘'),
+      node('strong', 'tsp-price', price(closes[day])));
+    if (!hits.length) {
+      panel.append(node('span', 'tsp-cue', '该收盘日没有入选记录'));
+      return panel;
+    }
+    const shared = hits.length > 1;
+    const weekend = hits.some(row => {
+      const generated = stamp(row.asOf)?.date;
+      return generated && generated > day && ['周六', '周日'].includes(weekday(generated));
+    });
+    if (shared || weekend) {
+      const text = shared ? hits.length + ' 轮共用 ' + shortDay(day) + ' 收盘日' : '引用 ' + shortDay(day) + ' 收盘日';
+      panel.append(node('span', 'tsp-shared', (weekend ? '周末报告 · ' : '') + text));
+    }
+    if (hits.some(row => stamp(row.asOf))) panel.append(node('span', 'tsp-cue', '报告生成 · 北京时间'));
+    const featured = hits.slice().reverse().slice(0, 3);
+    if (hits.includes(view.current) && !featured.includes(view.current)) featured[2] = view.current;
+    for (const row of featured) {
+      const item = node('div', 'tsp-hit');
+      const clock = stamp(row.asOf);
+      item.append(node('span', 'tsp-which', status(view, row)),
+        node('span', '', clock ? shortDay(clock.date) + ' ' + weekday(clock.date) + ' ' + clock.time.slice(0, 5)
+          : '生成时间未记录'), actionTag(row));
+      panel.append(item);
+    }
+    if (hits.length > 3) panel.append(node('span', 'tsp-cue', '另有 ' + (hits.length - 3) + ' 轮，见逐轮记录'));
+    return panel;
+  }
+
+  function draw(view) {
+    const {days, closes, byDay, current, latest, anchor} = view;
+    const frame = node('div', 'tsp-frame');
+    const valid = days.map(day => closes[day]).filter(positive);
+    if (!days.length) {
+      frame.append(node('p', 'tsp-empty', '正在等待可核验的收盘行情。'));
+      return frame;
+    }
+    const high = Math.max(...valid), low = Math.min(...valid);
+    const board = node('div', 'tsp-board');
+    const svg = plot('svg', {class: 'tsp-plot', width: '100%', height: 146,
+      role: 'img', 'aria-label': view.symbol + ' 逐交易日收盘走势，点选日期查看研究'});
+    const fill = plot('svg', {width: '100%', height: 146, viewBox: '0 0 1200 146', preserveAspectRatio: 'none'});
+    svg.append(fill);
+    for (const y of [37, 83, 129]) {
+      svg.append(plot('line', {x1: '0', y1: y, x2: '100%', y2: y, class: 'tsp-rule'}));
+    }
+    let prev;
+    const buttons = node('div', 'tsp-buttons');
+    buttons.setAttribute('role', 'group');
+    buttons.setAttribute('aria-label', '查看各交易日的收盘价与入选记录');
+    const readout = node('div', 'tsp-readout');
+    readout.setAttribute('aria-live', 'polite');
+    const controls = [];
+    function select(day) {
+      controls.forEach((button, i) => button.setAttribute('aria-pressed', String(days[i] === day)));
+      readout.replaceChildren(sessionPanel(view, day));
+    }
+    const points = [];
+    for (const [index, day] of days.entries()) {
+      const value = closes[day];
+      const hits = byDay.get(day) || [];
+      const recent = hits.includes(latest);
+      const active = hits.includes(current);
+      const x = (index + 0.5) / days.length;
+      const cx = (x * 100) + '%';
+      const kind = active ? 'current' : recent ? 'latest' : hits.length ? 'prior' : 'plain';
+      const name = recent ? '最新' : active ? '本轮' : hits.length ? '历史' : '';
+      const badge = hits.length > 1 ? name + '×' + hits.length : name;
+      const mixed = new Set(hits.map(row => row.action)).size > 1;
+      const action = mixed ? '意见不同' : hits[0]?.action ? label(hits[0]) : '';
+      const button = node('button', 'tsp-day tsp-' + kind);
+      button.type = 'button';
+      button.setAttribute('data-market-date', day);
+      button.setAttribute('aria-label', [day, '纽约收盘', price(value), badge, ...hits.map(label)].join(' '));
+      const marker = node('span', 'tsp-badge', name);
+      if (hits.length > 1) marker.append(node('span', '', '×' + hits.length));
+      button.append(node('span', 'tsp-axis-date', shortDay(day)), marker);
+      if (action) button.append(node('span', 'tsp-opinion', action));
+      button.addEventListener('click', () => select(day));
+      controls.push(button);
+      buttons.append(button);
+      if (!positive(value)) {
+        points.push(plot('text', {x: cx, y: 85, class: 'tsp-missing', 'text-anchor': 'middle'}, '待补'));
+        prev = null;
+        continue;
+      }
+      const y = high === low ? 83 : 129 - 92 * (value - low) / (high - low);
+      if (prev) {
+        fill.append(plot('path', {class: 'tsp-area',
+          d: 'M' + prev.x * 1200 + ' 146V' + prev.y + 'L' + x * 1200 + ' ' + y + 'V146Z'}));
+        svg.append(plot('line', {x1: prev.cx, y1: prev.y, x2: cx, y2: y, class: 'tsp-line'}));
+      }
+      if (active || recent) points.push(plot('circle', {cx, cy: y, r: 11, class: 'tsp-halo'}));
+      points.push(plot('circle', {cx, cy: y, r: hits.length ? 5.5 : 3.5, class: 'tsp-dot tsp-' + kind}));
+      const text = value.toFixed(2);
+      points.push(plot('text', {x: cx, y: y - 15,
+        class: 'tsp-quote' + (text.length > 6 ? ' tsp-wide' : ''), 'text-anchor': 'middle'}, text));
+      prev = {x, cx, y};
+    }
+    svg.append(...points);
+    board.append(svg, buttons);
+    const focus = days.includes(anchor) ? anchor : days.at(-1);
+    select(focus);
+    frame.append(board, readout);
+    return frame;
+  }
+
+  function records(view) {
+    const {rows, days, closes, latest} = view;
+    const outside = rows.filter(row => !days.includes(row.marketDate));
+    const log = node('details', 'tsp-log');
+    log.append(node('summary', '', '逐轮入选记录' + (outside.length ? ' · 图外 ' + outside.length + ' 次' : '')));
+    for (const row of rows.slice().reverse()) {
+      const item = node('div', 'tsp-event');
+      const meta = node('div', 'tsp-event-meta');
+      const tag = row === latest ? '（最新入选）' : '（曾入选）';
+      meta.append(node('strong', '', (row === view.current ? '本轮 ' : '') + (row.sequence ? '#' + row.sequence : '') + tag),
+        actionTag(row));
+      if (!days.includes(row.marketDate)) meta.append(node('span', 'tsp-offscreen', '图外'));
+      const times = node('div', 'tsp-times');
+      times.append(node('span', '', '生成 ' + (stamp(row.asOf)?.full || '未记录')),
+        node('span', '', '发布 ' + (stamp(row.publishedAt)?.full || '未记录')));
+      item.append(meta, times, node('span', 'tsp-settle', '纽约收盘 ' + row.marketDate + '　' + price(closes[row.marketDate])));
+      log.append(item);
+    }
+    log.append(node('span', 'tsp-note', '生成与发布均为北京时间，收盘日为纽约交易日。'));
+    return log;
+  }
+
+  function priceList(view) {
+    const {since, days, closes, byDay, latest} = view;
+    const details = node('details', 'tsp-prices');
+    const dates = [...new Set([...days, ...since])].sort().reverse();
+    details.append(node('summary', '', '逐日收盘价 · 纽约交易日'));
+    function populate() {
+      for (const date of dates) {
+        const item = node('div', 'tsp-price-row');
+        const mark = byDay.has(date) ? date === latest?.marketDate ? '（最新入选）' : '（曾入选）' : '';
+        item.append(node('span', '', date + mark), node('strong', '', price(closes[date])));
+        details.append(item);
+      }
+    }
+    if (dates.length > 30) details.addEventListener('toggle', populate, {once: true});
+    else populate();
+    return details;
+  }
+
   function sellAdvice(card, asOf) {
-    const element = node('div', '');
-    const event = card.events.at(-1);
-    const label = card.remaining === 0 ? '建议退出剩余持仓' : card.remaining === 0.5 ? '建议减到原仓一半' : '继续持有';
-    element.append(node('strong', card.pending ? '卖出复核 · ' + card.pending : '卖出参考 · ' + label));
+    const element = node('div', 'tsp-sale');
+    const events = list(card.events);
+    const event = events.at(-1);
     const date = card.evaluatedThrough;
-    if (card.entryDay) element.append(node('p', '假设买入　' + card.entryDay + ' 开盘 ' + card.entry.toFixed(2) +
-      ' 美元' + (card.sourceAction === 'watch' ? '（原意见为观察，初始风险距离取推荐前14日平均真实波幅的两倍）' : '（纸面计划）')));
-    if (event) element.append(node('p', '触发日　' + event.day + ' · ' + event.reason +
-      (Number.isFinite(event.observation) ? ' · 行情 ' + event.observation.toFixed(2) + ' 美元' : '')));
-    if (card.remaining > 0 && Number.isFinite(card.stop)) {
-      element.append(node('p', '第一目标 ' + card.target.toFixed(2) + '（' + card.targetBasis + '）· 下一交易日保护线 ' +
-        card.stop.toFixed(2) + ' 美元 · 短线期限 ' + card.deadline + ' 个交易日'));
-      if (card.warning) element.append(node('p', '连续两日跑输板块，关注是否跌破前日低点。'));
-      if (!card.benchmarkAvailable) element.append(node('small', '板块对比待补；相对强弱和到期落后条件待核验。'));
+    if (card.entryDay && positive(card.entry)) element.append(node('p', '', '假设买入　' + card.entryDay + ' 开盘 ' +
+      price(card.entry) + (card.sourceAction === 'watch' ? '（原意见为观察，初始风险距离取推荐前14日平均真实波幅的两倍）' : '（纸面计划）')));
+    if (event) element.append(node('p', '', '触发日　' + event.day + ' · ' + event.reason +
+      (positive(event.observation) ? ' · 行情 ' + price(event.observation) : '')));
+    if (card.remaining > 0 && positive(card.stop)) {
+      element.append(node('p', '', '第一目标 ' + price(card.target) + '（' + card.targetBasis + '）· 下一交易日保护线 ' +
+        price(card.stop) + ' · 短线期限 ' + card.deadline + ' 个交易日'));
+      if (card.warning) element.append(node('p', '', '连续两日跑输板块，关注是否跌破前日低点。'));
+      if (!card.benchmarkAvailable) element.append(node('small', '', '板块对比待补，相对强弱和到期落后条件待核验。'));
     }
     if (card.refutation) {
-      const link = node('a', '查看核验公告');
-      link.href = card.refutation.url;
-      element.append(node('p', card.refutation.reason), link);
+      element.append(node('p', '', card.refutation.reason));
+      if (/^https:\/\/[^\s<>]+$/.test(card.refutation.url)) {
+        const link = node('a', '', '查看核验公告');
+        link.href = card.refutation.url;
+        element.append(link);
+      }
     }
-    if (date) element.append(node('small', '复核至 ' + date + (card.benchmark ? ' · 对照 ' + card.benchmark : '') +
+    if (date) element.append(node('small', '', '复核至 ' + date + (card.benchmark ? ' · 对照 ' + card.benchmark : '') +
       (card.remaining > 0 && date < asOf ? ' · 行情待续' : '') + ' · 客户成交未知'));
-    if (card.events.length > 1) {
+    else element.append(node('small', '', '尚无复核结果 · 客户成交未知'));
+    if (events.length > 1) {
       const log = node('details', '');
-      log.append(node('summary', '查看建议变化'));
-      for (const step of card.events) log.append(node('p', step.day + ' · ' + step.reason));
+      log.append(node('summary', '', '查看建议变化'));
+      for (const step of events) log.append(node('p', '', step.day + ' · ' + step.reason));
       element.append(log);
     }
     return element;
   }
+
+  function advisory(card, history, row, desk) {
+    const fold = node('details', desk ? 'tsp-desk-row' : 'tsp-advice');
+    const outcome = card.pending || (card.remaining === 0 ? '建议退出剩余持仓' :
+      card.remaining === 0.5 ? '建议减到原仓一半' : card.remaining === 1 ? '继续持有' : '等待复核');
+    const generated = stamp(row?.asOf);
+    const published = stamp(row?.publishedAt || card.publishedAt);
+    const title = node('summary', '');
+    const signal = row?.marketDate || card.signalDate;
+    if (desk) {
+      const identity = row?.sequence ? '#' + row.sequence : card.runId?.slice(-8);
+      const date = generated ? '报告 ' + generated.full : published ? '发布 ' + published.full : '报告时间未记录';
+      title.append(node('strong', 'tsp-symbol', card.symbol), actionTag({action: card.sourceAction}),
+        node('span', 'tsp-desk-time', (identity ? identity + ' · ' : '') + date + '（北京） · 纽约收盘 ' + signal),
+        node('span', 'tsp-outcome', outcome));
+    } else {
+      title.append(node('span', '', (card.pending ? '卖出复核 · ' : '卖出参考 · ') + outcome));
+    }
+    fold.append(title, node('span', 'tsp-note', '报告生成（北京） ' + (generated?.full || '未记录')
+      + ' · 发布（北京） ' + (published?.full || '未记录') + ' · 纽约收盘 ' + signal),
+      sellAdvice(card, history.asOf));
+    return fold;
+  }
+
   window.renderTigerSellDesk = (container, history) => {
-    const cards = Object.values(history?.sellAdvisories || {}).flatMap(group => Object.values(group));
-    cards.sort((a,b) => b.signalDate.localeCompare(a.signalDate) || a.symbol.localeCompare(b.symbol));
+    const records = new Map();
+    for (const [symbol, rows] of Object.entries(history?.appearances || {})) {
+      for (const row of list(rows)) records.set(row.runId + ':' + symbol, row);
+    }
+    const cards = Object.entries(history?.sellAdvisories || {}).flatMap(([runId, group]) =>
+      Object.values(group || {}).map(card => ({card, row: records.get(runId + ':' + card.symbol)})));
+    const time = item => Date.parse(item.row?.asOf || item.card.publishedAt || item.card.signalDate) || 0;
+    cards.sort((a, b) => time(b) - time(a) || (b.row?.sequence || 0) - (a.row?.sequence || 0)
+      || a.card.symbol.localeCompare(b.card.symbol));
     container.replaceChildren();
-    if (!cards.length) container.append(node('p','等待可核验的推荐与行情。'));
-    for (const card of cards) {
-      const row = node('details', '');
-      const outcome = card.pending || (card.remaining === 0 ? '建议退出' : card.remaining === 0.5 ? '建议减到一半' : '继续持有');
-      row.append(node('summary', card.symbol + ' · ' + card.signalDate + ' 入选 · ' + outcome), sellAdvice(card, history.asOf));
-      container.append(row);
-    }
+    if (!cards.length) container.append(node('p', '', '等待可核验的推荐与行情。'));
+    for (const {card, row} of cards) container.append(advisory(card, history, row, true));
   };
+
   window.tigerStockChart = (history, day, symbol, forward, runId) => {
-    const group = history?.cohorts?.[day];
-    const original = group?.stocks?.[symbol];
-    if (!original) return node('p', '该次推荐的逐日行情待补。');
-    const closes = { ...original, ...history.series?.[symbol] };
-    const recent = [...new Set([...(group.backward || []), ...(group.forward || []),
-      ...Object.keys(history.series?.[symbol] || {}).filter(d => d >= day)])].sort().slice(-6);
-    const days = forward ? group.forward || [] : recent;
-    const marked = days.filter(d => d === day || (!forward && Boolean(history.cohorts[d]?.stocks[symbol])));
-    const result = document.createElement('div');
-    const advice = history.sellAdvisories?.[runId]?.[symbol];
-    if (advice) result.append(sellAdvice(advice, history.asOf));
-    const observed = Object.keys(closes).filter(d => d >= day && Number.isFinite(closes[d])).sort();
-    const latest = observed.at(-1);
-    if (latest) {
-      result.append(node('p', '最新可核验收盘　' + latest + '　' + closes[latest].toFixed(2) + ' 美元'));
-      if (history.asOf && latest < history.asOf) result.append(node('small', history.asOf + ' 的个股收盘价待补'));
-      const prices = node('details', '');
-      prices.append(node('summary', '查看入选以来的逐日收盘价'));
-      for (const date of observed) prices.append(node('p', date + '　' + closes[date].toFixed(2)));
-      result.append(prices);
+    const view = stockWindow(history || {}, day, symbol, forward, runId);
+    const result = node('div', 'tsp');
+    result.append(heading(view), draw(view));
+    const last = view.since.filter(d => positive(view.closes[d])).at(-1);
+    if (view.current && !view.days.includes(view.anchor)) {
+      result.append(node('span', 'tsp-note', '本轮在图外 · ' + view.anchor + ' 纽约收盘 ' + price(view.closes[view.anchor])));
     }
-    if (forward) {
-      const last = days.filter(d => Number.isFinite(closes[d])).at(-1);
-      if (last && last !== day && closes[day] > 0) {
-        const move = (closes[last] / closes[day] - 1) * 100;
-        result.append(node('strong', '从 ' + day + ' 入选到 ' + last + '　' + (move>=0?'+':'') + move.toFixed(2) + '%'));
-      }
+    if (view.latest && view.latest !== view.current && !view.days.includes(view.latest.marketDate)) {
+      result.append(node('span', 'tsp-note', '最新入选在图外 · ' + view.latest.marketDate + ' 纽约收盘 '
+        + price(view.closes[view.latest.marketDate])));
     }
-    result.append(node('p', forward ? '入选日及随后五个交易日' : '最近六个交易日收盘走势'), chart(days, closes, marked));
-    result.append(node('small', '腾讯证券行情，单位美元。涨跌按同一收盘价序列计算。'));
+    if (!last && view.days.length) result.append(node('p', 'tsp-empty', '该次入选以来的个股收盘行情待补。'));
+    else if (last && (last < history.asOf || (!view.days.includes(last)
+        && last !== view.latest?.marketDate && last !== view.current?.marketDate))) {
+      result.append(node('span', 'tsp-note', '最新可核验收盘 ' + last + '　' + price(view.closes[last])
+        + (last < history.asOf ? ' · ' + history.asOf + ' 行情待补' : '')));
+    }
+    if (view.days.length) result.append(node('span', 'tsp-note', '点选日期查看研究 · 腾讯证券美元收盘序列，可能与报告原始快照不同。'));
+    if (view.rows.length) result.append(records(view));
+    if (view.days.length) result.append(priceList(view));
+    const sale = history?.sellAdvisories?.[runId]?.[symbol];
+    if (sale) result.append(advisory(sale, history, view.current, false));
     return result;
   };
 })();
