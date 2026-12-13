@@ -70,6 +70,33 @@ async function readBody(request, maxBytes) {
   });
   return Buffer.concat(chunks, size);
 }
+// Keep updated prices for previous selections. Restrict the membership of
+// each cohort to entries published by this edition, even on a shared close.
+function reportHistory(history, entries, sequence) {
+  const view = selectionHistory(history, entries.slice(0, sequence));
+  const cohorts = {};
+  for (const [symbol, events] of Object.entries(view.appearances)) {
+    for (const {marketDate, runId} of events) {
+      const cached = history.cohorts[marketDate];
+      if (!cached) continue;
+      const group = cohorts[marketDate] ??= {
+        runId, backward: cached.backward, forward: cached.forward,
+        stocks: Object.create(null), selections: Object.create(null),
+      };
+      (group.selections[runId] ??= []).push(symbol);
+      group.stocks[symbol] = cached.stocks?.[symbol] ?? {};
+    }
+  }
+  return { ...view, cohorts };
+}
+
+function respondReport(request, response, view) {
+  response.removeHeader('X-Frame-Options');
+  response.setHeader('Content-Security-Policy', view.policy);
+  response.writeHead(200, { 'Content-Type': MIME['.html'], 'Content-Length': view.body.length, 'Cache-Control': 'no-store' });
+  response.end(request.method === 'HEAD' ? undefined : view.body);
+}
+
 export async function createPnlServer({ dataDir = process.env.TIGER_PNL_DATA_DIR, token = process.env.TIGER_PNL_WRITE_TOKEN,
   researchToken = process.env.TIGER_PNL_RESEARCH_WRITE_TOKEN, refreshOnPublication = false, publicDir = resolve(HERE, 'public') } = {}) {
   if (!validToken(token)) throw new Error('TIGER_PNL_WRITE_TOKEN must be a whitespace-free secret of 32-512 characters');
@@ -131,7 +158,22 @@ export async function createPnlServer({ dataDir = process.env.TIGER_PNL_DATA_DIR
       }
       if (pathname === REPORT_PATH || pathname === REPORT_PATH + '/meta') {
         if (!['GET', 'HEAD'].includes(request.method)) throw new PnlError(405, 'METHOD_NOT_ALLOWED', 'Method not allowed');
+        const params = url.searchParams;
+        if ([...params.keys()].some(key => key !== 'runId') || params.getAll('runId').length > 1
+            || (params.has('runId') && !/^run-[a-f0-9]{32}$/.test(params.get('runId')))) {
+          throw new PnlError(400, 'INVALID_REPORT_QUERY', 'Expected a single report run ID');
+        }
         const report = decisionReports.latest;
+        if (params.has('runId')) {
+          // Look up a public ledger entry, never construct a path from user input.
+          const entry = researchLedger.entries.find(row => row.record.runId === params.get('runId'));
+          const {bytes, digest} = await decisionReports.verified(entry);
+          const meta = {runId: entry.record.runId, marketDate: entry.record.dataAsOf, sha256: digest};
+          const timeline = reportHistory(stockHistory.current, researchLedger.entries, entry.sequence);
+          const view = renderDecisionReport(bytes, timeline, meta.marketDate, beijingReportDate(entry.record.asOf), meta.runId);
+          if (pathname.endsWith('/meta')) { json(response, 200, {report: meta}); return; }
+          respondReport(request, response, view); return;
+        }
         if (pathname.endsWith('/meta')) {
           json(response, 200, { report: report?.meta ?? null }); return;
         }
@@ -141,15 +183,12 @@ export async function createPnlServer({ dataDir = process.env.TIGER_PNL_DATA_DIR
           const { bytes } = await decisionReports.verified(report.entry);
           // Later ledger entries may have no bound report yet. Never label
           // their decisions as part of the last verified edition.
-          const edition = selectionHistory(history, researchLedger.entries.slice(0, report.entry.sequence));
+          const edition = reportHistory(history, researchLedger.entries, report.entry.sequence);
           projected = { ...renderDecisionReport(bytes, edition, report.meta.marketDate,
             beijingReportDate(report.entry.record.asOf), report.meta.runId), history, report };
         }
         const view = projected?.report === report ? projected : report;
-        response.removeHeader('X-Frame-Options');
-        response.setHeader('Content-Security-Policy', view.policy);
-        response.writeHead(200, { 'Content-Type': MIME['.html'], 'Content-Length': view.body.length, 'Cache-Control': 'no-store' });
-        response.end(request.method === 'HEAD' ? undefined : view.body); return;
+        respondReport(request, response, view); return;
       }
       if (pathname.startsWith(REPORT_WRITE_PREFIX)) {
         const scope = authorize(request, fullHash, researchHash);
