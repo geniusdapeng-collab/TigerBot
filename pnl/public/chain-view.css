@@ -1,0 +1,145 @@
+/* Shared by the historical report projection and standalone report_html.py. */
+.tc-board {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 18px;
+  counter-reset: tc-rank;
+}
+.tc-card {
+  display: flex;
+  flex-direction: column;
+  counter-increment: tc-rank;
+  min-width: 0;
+  padding: clamp(16px, 2vw, 25px);
+  overflow-wrap: anywhere;
+  color: #102838;
+  background: #fff;
+  border: 1px solid #d7dfdf;
+  border-radius: 14px;
+  box-shadow: 0 4px 12px #10283806;
+  font-variant-numeric: tabular-nums;
+}
+.tc-title, .tc-brief {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px 12px;
+}
+.tc-title::before {
+  content: counter(tc-rank, decimal-leading-zero);
+  font: 600 14px/1.4 ui-monospace, monospace;
+  color: #885620;
+  border-right: 1px solid #dcccb3;
+  padding-right: 12px;
+}
+.tc-title > b { font-size: 18px; line-height: 1.45; }
+.tc-title > span {
+  margin-left: auto;
+  color: #294859;
+  font-size: 13px;
+  font-weight: 600;
+  line-height: 1.6;
+  padding: 2px 10px;
+  border-radius: 5px;
+  background: #eef3f5;
+}
+.tc-card > .bar-row {
+  display: grid;
+  grid-template-columns: auto minmax(12px, 1fr) auto;
+  gap: 12px;
+  align-items: center;
+  margin: 12px 0 10px;
+}
+.tc-card .bar-label, .tc-card .bar-val { width: auto; max-width: none; color: #425968; font-size: 13px; }
+.tc-card .bar-val { color: #102838; font-weight: 600; }
+.tc-card .bar-track { height: 6px; border: 0; background: #e5edec; }
+.tc-card .bar-fill { background: #086b67 !important; }
+.tc-brief { color: #425968; font-size: 13px; line-height: 1.65; gap: 4px 16px; }
+.tc-brief > span { max-width: 100%; }
+.tc-brief b { font-weight: 700; color: #425968; }
+.tc-brief .tc-high { color: #a3312e; }
+.tc-brief .tc-mid { color: #855015; }
+.tc-brief .tc-low { color: #086b67; }
+.tc-map {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(0, .9fr) minmax(0, 1fr) minmax(0, .9fr) minmax(0, 1fr);
+  align-items: stretch;
+  gap: clamp(4px, .7vw, 10px);
+  margin: 18px 0;
+  text-align: center;
+  line-height: 1.45;
+  overflow-wrap: anywhere;
+  color: #102838;
+}
+.tc-stage, .tc-route {
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 4px;
+}
+.tc-stage {
+  min-height: 60px;
+  padding: 6px 2px;
+  border: 1px solid #d5dfe2;
+  border-radius: 9px;
+  background: #f1f5f6;
+  font-size: 15px;
+  font-weight: 650;
+}
+.tc-stage.tc-lead { background: #102838; color: #fff; border-color: #102838; }
+.tc-lead > small { font-size: 12px; color: #f5ce91; letter-spacing: .06em; }
+.tc-route { color: #506473; font-size: 13px; font-weight: 600; gap: 8px; }
+.tc-route > i {
+  display: block;
+  width: 88%;
+  border-top: 1px solid currentColor;
+  position: relative;
+}
+.tc-route > i::after {
+  content: "";
+  position: absolute;
+  width: 6px;
+  height: 6px;
+  top: -4px;
+  right: 0;
+  border-top: 1.5px solid currentColor;
+  border-right: 1.5px solid currentColor;
+  transform: rotate(45deg);
+}
+.tc-middle { color: #166965; }
+.tc-middle > i { border-width: 2px; }
+.tc-strong { color: #005a55; font-weight: 750; }
+.tc-strong > i { border-width: 3px; }
+.tc-strong > i::after { top: -5px; border-width: 2px 2px 0 0; }
+.tc-absent { color: #596976; font-weight: 400; }
+.tc-absent > i { width: 55%; border-top: 1px dashed #a2afb7; }
+.tc-absent > i::after { content: none; }
+.tc-note, .tc-warning { font-size: 13px; line-height: 1.75; color: #425968; }
+.tc-map + .tc-note { padding-top: 12px; border-top: 1px solid #e2e8e9; }
+.tc-note + .tc-note { margin-top: 4px; }
+.tc-note:has(+ .tc-warning) { margin-bottom: 12px; }
+.tc-warning {
+  margin-top: auto;
+  padding: 8px 12px;
+  border-left: 2px solid #b78144;
+  background: #faf6ed;
+  color: #724916;
+}
+@media (max-width: 880px) {
+  .tc-board { grid-template-columns: minmax(0, 1fr); gap: 14px; }
+}
+@media (max-width: 400px) {
+  .tc-card { padding: 14px 12px; }
+  .tc-title { gap: 6px 8px; }
+  .tc-title::before { padding-right: 8px; }
+  .tc-title > b { font-size: 16px; }
+  .tc-map { gap: 4px; }
+  .tc-stage { font-size: 14px; }
+  .tc-route { font-size: 12px; }
+}
+@media print {
+  .tc-card { break-inside: avoid; box-shadow: none; }
+  .tc-stage.tc-lead, .tc-lead > small { color: #102838; background: white; }
+}

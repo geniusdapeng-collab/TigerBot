@@ -41,16 +41,28 @@ function cutoff(now) {
   return Number(parts.hour) >= 16 ? today : new Date(Date.parse(today + 'T00:00:00Z') - 86400000).toISOString().slice(0, 10);
 }
 
+// Selections are events, not bars. Legacy v2 can have a different
+// last trading session per stock. Keep each group and its observed prices
+// when upgrading a cache created before the per-run index existed.
 export function recordSelections(history, records) {
   for (const record of records) {
-    const day = record.dataAsOf;
-    if (![2, 3].includes(record.schemaVersion) || record.status !== 'completed' || !calendarDay.test(day)
+    if (![2, 3].includes(record.schemaVersion) || record.status !== 'completed'
         || !Array.isArray(record.executionDecisions)) continue;
-    const symbols = record.executionDecisions.map(d => d.symbol).filter(symbol => ticker.test(symbol));
-    const group = history.cohorts[day] ??= { runId: record.runId, stocks: {} };
-    group.selections ??= {};
-    group.selections[record.runId] = symbols;
-    for (const symbol of symbols) group.stocks[symbol] ??= {};
+    const bySession = new Map();
+    for (const pick of record.executionDecisions) {
+      const day = pick.market_evidence?.[0]?.as_of ?? record.dataAsOf;
+      if (!calendarDay.test(day) || !ticker.test(pick.symbol)) continue;
+      if (!bySession.has(day)) bySession.set(day, new Set());
+      bySession.get(day).add(pick.symbol);
+    }
+    for (const [day, picks] of bySession) {
+      const group = history.cohorts[day] ??= { runId: record.runId, stocks: {} };
+      group.selections ??= {};
+      Object.defineProperty(group.selections, record.runId, {
+        value: [...picks], enumerable: true, writable: true, configurable: true,
+      });
+      for (const symbol of picks) group.stocks[symbol] ??= {};
+    }
   }
 }
 
@@ -67,6 +79,9 @@ export async function refreshHistory(history, records, getBars = loadBars, now =
   if (!sessions.length) throw new Error('No completed benchmark sessions');
   if (history.asOf && history.asOf > sessions.at(-1)) throw new Error('Benchmark data regressed');
   history.asOf = sessions.at(-1);
+  // The exchange proxy supplies the only dates used to space points.
+  // A missing stock bar on a known session leaves a gap in the line.
+  history.sessions = [...new Set([...(history.sessions || []), ...sessions])].sort();
   const series = history.series ??= {};
   const wanted = new Map();
   for (const [day, cohort] of Object.entries(history.cohorts)) {

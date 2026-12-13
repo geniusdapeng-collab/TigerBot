@@ -179,13 +179,21 @@ Include both PDFs in the pinned release. Verify their source, archive and HTTPS 
 
 ## Reader interface
 
-The frontend follows the original Tiger report’s black-and-gold identity and pale-green research cards. Three accessible main tabs separate research, actual accounts, and methods. Research has overview, stock details and history tabs; stock-specific tabs expose the model’s full reasons, conditions, frozen market evidence and original sources. Arrow keys, Home and End switch tabs, and direct section links reveal their parent panel.
+The research desk pairs a dark blue masthead with a warm paper background and teal controls. The lead shows paper buy and watch counts alongside the Beijing report date and the US market close. Three accessible main tabs separate research, actual accounts, and methods. Research has overview, stock details and history tabs; stock-specific tabs expose the model’s full reasons, conditions, frozen market evidence and original sources. Arrow keys, Home and End switch tabs, and direct section links reveal their parent panel.
 
 The methods page compares two hypothetical openings for the same stock. It explains market permission, sector participation, industry evidence, entry conditions and the effect of costs on risk. The next eligible session is the only entry window. The standard paper plan reviews the position on trading day three and schedules an exit on day five. An extension through day fifteen belongs to separate research.
 
 The first screen shows research generation time and real-account observation time separately. Expired instructions remain historical, and an account with no new snapshot retains its original values and date. A failed refresh removes current instruction cards while keeping previously read account values visibly timestamped. Refresh reads the same public API; it never submits research or trades. Both whitepaper editions and their examples remain separate from account performance.
 
 All account history points come from the complete dashboard history. The execution list deduplicates actual fills from the latest 20 public account snapshots returned by the dashboard; the interface states that scope. It never synthesizes missing fills or historical performance. The public contract has no current MRS/SHS/ICS or three-market fields, so the interface does not transplant old static report scores.
+
+### Reading repeat selections
+
+The dashboard adds `recommendationHistory.appearances` keyed by symbol when public research or a quote cache exists. Each chronological item has `sequence`, `runId`, `asOf` (sealed research time), `publishedAt` (research ledger acceptance), `marketDate` (the stock's own New York close) and `action` (watch or paper buy). Only completed, validated model decisions enter the count. A retry cannot add another run. The account ledger stays separate.
+
+Each market session has one price position. Select the date to see which reports used it. Two weekend reports can share Friday's close. Open the run list to see both Beijing timestamps, including entries outside the chart window. Benchmark sessions determine the spacing. Missing observations leave gaps. The chart uses one refreshed series per stock where available. Its adjusted prices may differ from the original frozen evidence. Historical views start on the chosen session and include up to five later sessions.
+
+The website checks the stored report digest before adding reader navigation, per-run price charts and a legible supply-chain diagram. Original selection charts remain available under the comparison control. The sandbox only permits the approved hashed scripts. Unavailable transmission readings retain their unknown state.
 
 ### Daily sell reference
 
