@@ -34,7 +34,8 @@ STAGES = ("clean.llm_semantic", "tech.sentiment", "tech.risk", "sector.narrative
 
 
 @pytest.fixture
-def verified_session(tmp_path):
+def verified_session(tmp_path, request):
+    release = getattr(request, "param", "DeepSeek-V4.1-Flash-1214")
     series = "b" * 64
     summary = {
         "as_of": {"benchmark_last_bar": SESSION, "market_date": SESSION},
@@ -44,7 +45,7 @@ def verified_session(tmp_path):
         "disclosures": {"synthetic": False, "execution_mode": "paper", "model_mode": "enabled",
                         "model_required": True, "scan_stats": {"universe_size": 231}},
         "model": {
-            "provider": "deepseek", "model": "deepseek-flash", "release": "DeepSeek-V4.1-Flash-1017",
+            "provider": "deepseek", "model": "deepseek-flash", "release": release,
             "required": True, "all_required_completed": True, "required_stages": list(STAGES),
             "response_ids": [f"response-{i}" for i in range(len(STAGES))],
             "call_count": len(STAGES), "stage_counts": dict.fromkeys(STAGES, 1),
@@ -424,6 +425,7 @@ def test_later_public_sequence_can_supersede_an_older_report_on_same_market_date
     assert site.report_bodies == [REPORT]
 
 
+@pytest.mark.parametrize("verified_session", ["DeepSeek-V4.1-Flash-1017"], indirect=True)
 def test_already_committed_legacy_summary_can_be_reconciled_without_html_write(verified_session):
     root, item, _, _ = verified_session
     site = Site()
@@ -435,6 +437,7 @@ def test_already_committed_legacy_summary_can_be_reconciled_without_html_write(v
     result = website.publish_session(root, item, TEST_RESEARCH_CREDENTIAL, transport=site)
     assert result["status"] == "published_and_verified" and result["report_status"] == "legacy_summary_only"
     assert "report" not in result and len(site.bodies) == 1 and site.report_bodies == []
+    assert site.record["model"]["release"] == "DeepSeek-V4.1-Flash-1017"
     assert [call[0] for call in site.calls] == ["GET", "GET"]
 
 
@@ -469,6 +472,15 @@ process.stdin.once('end', () => app.close());
                 return HTTPConnection("127.0.0.1", port, timeout=timeout)
 
             monkeypatch.setattr(website, "HTTPSConnection", loopback)
+            record, _ = website._record(root, item)
+            for release in ("DeepSeek-V4.1-Flash-1017", "DeepSeek-V4.1-Flash-9999"):
+                stale = deepcopy(record)
+                stale["model"]["release"] = release
+                status, payload = transport("POST", "/api/v1/research", {
+                    "Authorization": f"Bearer {TEST_RESEARCH_CREDENTIAL}",
+                    "Content-Type": "application/json", "Idempotency-Key": KEY,
+                }, json_bytes(stale))
+                assert status == 422 and payload["error"]["code"] == "MODEL_REQUIRED"
             first = website.publish_session(root, item, TEST_RESEARCH_CREDENTIAL)
             assert first["status"] == "published_and_verified", first
             assert first["report"] == {"status": "published", "runId": RUN_ID,
@@ -479,6 +491,8 @@ process.stdin.once('end', () => app.close());
             assert status == 200 and dashboard["records"] == [] and len(dashboard["research"]["history"]) == 1
             public = dashboard["research"]["latest"]
             assert public["runId"] == RUN_ID and public["model"]["response_count"] == len(STAGES)
+            assert public["model"]["release"] == "DeepSeek-V4.1-Flash-1214"
+            assert public["model"]["model"] == "deepseek-flash"
             assert "response_ids" not in public["model"] and "cash_usd" not in public and "reportSha256" not in public
         finally:
             try:

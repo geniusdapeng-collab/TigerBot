@@ -490,6 +490,17 @@ test('account history expansion and seven-day range use real observations withou
   view.byId('history-toggle').click(); assert.equal(view.byId('history-body').children.length, 7);
 });
 
+test('display the release recorded in current and historical model proof without relabeling', async t => {
+  const { data } = await api(t, { research: true });
+  for (const [release, width] of [['DeepSeek-V4.1-Flash-1214', 1440], ['DeepSeek-V4.1-Flash-1017', 390]]) {
+    const record = structuredClone(data);
+    record.research.latest.model.release = release;
+    record.research.history[0].model.release = release;
+    const view = await page(record, { width });
+    assert.equal(view.byId('model-proof').querySelector('.model-release').textContent, release);
+  }
+});
+
 test('unqualified old research remains inspectable while expired verified plans are visibly historical', async t => {
   const { data } = await api(t, { research: true }); const old = structuredClone(data.research.latest);
   old.schemaVersion = 1; old.modelMode = 'disabled'; old.runId = 'synthetic-disabled-history'; delete old.model; delete old.executionDecisions;
@@ -627,7 +638,6 @@ function intelligenceResearchFixture(overrides = {}) {
     schemaVersion: 3,
     model: {
       ...legacy.model,
-      release: 'DeepSeek-V4.2-Flash-0201',
       search_mode: 'intelligence_source_registry',
       acquisition_contract: 'tiger.intelligence-acquisition.v2',
       bundle_id: 'bundle_6e0ec09cb8484377b82ff3a5459ba4bf',
@@ -645,6 +655,7 @@ test('V3 public API and browser show verified paper registry evidence, with V2 h
   const data = await site.read();
   const { latest, history } = data.research;
   assert.equal(latest.schemaVersion, 3);
+  assert.equal(latest.model.release, 'DeepSeek-V4.1-Flash-1214');
   assert.equal(latest.model.response_count, input.model.call_count);
   assert.equal(latest.model.search_count, 0);
   assert.equal(latest.model.fetch_count, 3);
@@ -661,6 +672,12 @@ test('V3 public API and browser show verified paper registry evidence, with V2 h
   assert.match(view.byId('instruction-summary').textContent, /本轮纸面研究结论/);
   assert.match(view.byId('model-proof').textContent, /0次模型原生搜索/);
   assert.match(view.byId('model-proof').textContent, /3次模型原生抓取/);
+  assert.equal(view.byId('model-proof').querySelector('.model-release').textContent, latest.model.release);
+  const archived = structuredClone(data);
+  archived.research.latest.model.release = 'DeepSeek-V4.2-Flash-0201';
+  archived.research.history[0].model.release = archived.research.latest.model.release;
+  const historic = await page(archived, { now: '2026-01-04T22:00:00Z' });
+  assert.equal(historic.byId('model-proof').querySelector('.model-release').textContent, archived.research.latest.model.release);
   assert.match(view.byId('model-proof').textContent, /9次来源请求/);
   assert.match(view.byId('model-proof').textContent, new RegExp(input.receiptHash));
   assert.equal(view.document.body.textContent.includes(input.model.response_ids[0]), false);

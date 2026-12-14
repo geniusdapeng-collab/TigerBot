@@ -138,7 +138,7 @@
       && REQUIRED_MODEL_STAGES.every((stage) => model.required_stages.includes(stage) && positiveInteger(model.stage_counts[stage]))
       && Object.values(model.stage_counts).reduce((sum, count) => sum + count, 0) === model.call_count)) return false;
     if (record.schemaVersion === 2) {
-      return model.release === "DeepSeek-V4.1-Flash-1017" && model.search_mode === "provider_native_search" && model.search_count === 14
+      return ["DeepSeek-V4.1-Flash-1214", "DeepSeek-V4.1-Flash-1017"].includes(model.release) && model.search_mode === "provider_native_search" && model.search_count === 14
         && Array.isArray(model.response_ids) && model.response_ids.length === model.call_count && model.response_ids.every(plainText)
         && new Set(model.response_ids).size === model.call_count;
     }
