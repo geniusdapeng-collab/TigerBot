@@ -34,6 +34,9 @@ const symbol = (value, path) => text(value, path, 20, /^[A-Z0-9][A-Z0-9.^=-]*$/)
 export const validKey = value => typeof value === 'string' && /^[A-Za-z0-9][A-Za-z0-9_.:-]{7,127}$/.test(value);
 const near = (a, b) => Math.abs(a - b) <= Math.max(0.02, Math.abs(b) * 1e-8);
 
+// This is the observed mapping of deepseek-flash. Sealed records retain their original release.
+export const CURRENT_MODEL_RELEASE = 'DeepSeek-V4.1-Flash-1214';
+const V2_RECORD_RELEASES = new Set([CURRENT_MODEL_RELEASE, 'DeepSeek-V4.1-Flash-1017']);
 export const MODEL_PROFILE = 'us-public-model-required-paper-v1';
 export const REQUIRED_MODEL_STAGES = Object.freeze(['clean.llm_semantic', 'tech.sentiment', 'tech.risk', 'sector.narrative', 'decision.debate']);
 const V3_MAX_MODEL_RESPONSES = 10_000;
@@ -53,7 +56,7 @@ export function validateModelEvidence(model, version = 2) {
       if (!Number.isSafeInteger(model[key]) || model[key] < 0) fail(`model.${key} must be a nonnegative whole count`, 'MODEL_REQUIRED');
     }
   } else {
-    if (model.release !== 'DeepSeek-V4.1-Flash-1017' || model.search_mode !== 'provider_native_search') fail('A completed required DeepSeek model assessment is required', 'MODEL_REQUIRED');
+    if (!V2_RECORD_RELEASES.has(model.release) || model.search_mode !== 'provider_native_search') fail('A completed required DeepSeek model assessment is required', 'MODEL_REQUIRED');
     number(model.search_count, 'model.search_count', 14, 14);
   }
   list(model.required_stages, 'model.required_stages', REQUIRED_MODEL_STAGES.length);
